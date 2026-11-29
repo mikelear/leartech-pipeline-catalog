@@ -109,6 +109,10 @@ type exemption struct {
 	issuerEnv          string
 	reason             string
 	s2sClientsExternal bool // the Job that owns this repo's s2s clients lives elsewhere
+	// envReadBy names chart env vars that something OTHER than this Go binary reads (a sidecar,
+	// an init container, a shell entrypoint). One per `env-read-by:` line; a var listed here must
+	// also carry a reason, because an unargued exemption is a silent bypass.
+	envReadBy []string
 }
 
 func loadExemption(root string, r *report) exemption {
@@ -140,9 +144,18 @@ func loadExemption(root string, r *report) exemption {
 		case hasColon && k == "s2s-clients-external":
 			e.s2sClientsExternal = strings.EqualFold(v, "true")
 			last = "s2s-clients-external"
+		case hasColon && k == "env-read-by":
+			e.envReadBy = append(e.envReadBy, v)
+			last = "env-read-by"
 		case last == "reason":
 			e.reason += " " + line
 		}
+	}
+	if len(e.envReadBy) > 0 && e.reason == "" {
+		r.fail("exemption", ".authconformance",
+			"declares env-read-by (%s) with no `reason:`. An undocumented exemption is a silent "+
+				"bypass — name what reads it and why that cannot be the binary.",
+			strings.Join(e.envReadBy, ", "))
 	}
 	if e.issuerEnv != "" && e.reason == "" {
 		r.fail("exemption", ".authconformance",
@@ -303,6 +316,7 @@ func main() {
 	checkGoCommonFloor(root, &r)
 	hasOutboundLeg := checkGoSource(root, &r, &ev)
 	checkChart(root, ex, hasOutboundLeg, &r)
+	checkChartEnvIsRead(root, ex, &r)
 	checkScopeSets(root, &r)
 
 	// Profile last: it reports what the earlier walks proved, so it must run
@@ -621,6 +635,175 @@ func walkGoFset(root string, fset *token.FileSet, fn func(string, *ast.File)) {
 		fn(path, f)
 		return nil
 	})
+}
+
+// ── a chart env the code never reads ────────────────────────────────────────
+
+// readEnvNameRE matches the ways Go code names an env var: an envconfig struct tag, or an
+// os.Getenv/os.LookupEnv string literal. Deliberately just the NAME — whether the value is
+// used correctly is not this rule's question.
+var readEnvNameRE = regexp.MustCompile(`env(?:config)?:"(?:(?:[a-zA-Z0-9_]+=)?)([A-Z][A-Z0-9_]*)`)
+
+// goCommonEnv is read by leartech-go-common's OWN envconfig structs, so the read is real but lives in a
+// dependency this walk cannot see. Listing them is not a waiver: each is a variable the library
+// genuinely consumes, and the list is short enough to keep honest. A NEW auth variable is not here by
+// default, which is what makes the rule bite.
+var goCommonEnv = []string{
+	"LEARTECH_AUTH_SERVER_URL",    // auth.Config.ServerURL — the token endpoint, for minting services
+	"LEARTECH_AUTH_CLIENT_ID",     // auth.Config.ClientID
+	"LEARTECH_AUTH_CLIENT_SECRET", // auth.Config.ClientSecret
+	"LEARTECH_AUTH_JWKS_URL",      // auth.VerifierConfig.JWKSURL
+}
+
+// checkChartEnvIsRead fails a chart that renders a LEARTECH_AUTH_* variable no Go file reads.
+//
+// WHY THIS RULE EXISTS, and it is the most expensive kind of defect this estate produces: a
+// chart variable with no reader looks exactly like a working one. Measured on
+// leartech-artifact-api, 2026-11-29 — `LEARTECH_AUTH_EXTRA_ACCEPTED_AUDIENCES` was rendered by
+// the chart, documented in the values file, set per-cluster by the umbrella, and the service
+// accepted only its own audience because NO CODE read it and the repo had no multi-audience
+// middleware at all. Two sessions were spent on the wrong layer: the chart said the audience was
+// accepted, the runtime said 401, and both were telling the truth.
+//
+// Every existing rule was satisfied by that state. chart-env-contract checks the two REQUIRED
+// variables are declared; the repo's own chart test checked the variable RENDERS. Neither asks
+// the only question that matters: does anything read it?
+//
+// SCOPED TO LEARTECH_AUTH_* ON PURPOSE. Those are the variables where a dead one is a security
+// claim that is not true — an audience, an issuer, a credential — and every one of them is
+// crossed-checked by a rule above, so the name space is small and stable. A blanket
+// "every rendered env must be read" would fire on variables that are legitimately consumed by a
+// sidecar, by the kubelet, or by a shell step, and a rule that noisy gets waived everywhere.
+//
+// EXEMPTIONS, and there is a file for them: a variable consumed outside the Go binary — a
+// sidecar, an init container, a shell entrypoint — needs `.authconformance`'s env-read-by
+// declaration. An unargued exemption is a silent bypass of the rule, which is why it goes in the
+// same file as every other one.
+//
+// proven-by: TestChartEnvNotReadInCodeFails
+// proven-by: TestChartEnvReadByStructTagPasses
+// proven-by: TestChartEnvReadByGetenvPasses
+// proven-by: TestChartEnvOutsideAuthPrefixIsNotChecked
+func checkChartEnvIsRead(root string, ex exemption, r *report) {
+	rendered := map[string]string{} // env name -> chart file
+	for _, dir := range chartDirs(root) {
+		_ = filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d == nil || d.IsDir() {
+				return nil
+			}
+			if !strings.HasSuffix(path, ".yaml") && !strings.HasSuffix(path, ".yml") {
+				return nil
+			}
+			b, rerr := os.ReadFile(path)
+			if rerr != nil {
+				return nil
+			}
+			for _, m := range envNameRE.FindAllStringSubmatch(string(b), -1) {
+				name := m[1]
+				if !strings.HasPrefix(name, "LEARTECH_AUTH_") {
+					continue
+				}
+				if _, seen := rendered[name]; !seen {
+					rendered[name] = path
+				}
+			}
+			return nil
+		})
+	}
+	if len(rendered) == 0 {
+		return
+	}
+
+	// Pass 1: the repo's own string constants, so `os.Getenv(BaseURLEnv)` counts. That spelling is how
+	// this estate actually names env vars — a constant exported for tests to reuse — and a rule that
+	// only matched a literal would report the READ as a missing read, which is the worst kind of false
+	// positive: it accuses the code that already does the right thing.
+	consts := map[string]string{}
+	walkGo(root, func(path string, f *ast.File) {
+		if strings.HasSuffix(path, "_test.go") {
+			return
+		}
+		for _, d := range f.Decls {
+			gd, ok := d.(*ast.GenDecl)
+			if !ok || gd.Tok != token.CONST {
+				continue
+			}
+			for _, spec := range gd.Specs {
+				vs, ok := spec.(*ast.ValueSpec)
+				if !ok {
+					continue
+				}
+				for i, ident := range vs.Names {
+					if i >= len(vs.Values) {
+						continue
+					}
+					if bl, ok := vs.Values[i].(*ast.BasicLit); ok && bl.Kind == token.STRING {
+						consts[ident.Name] = strings.Trim(bl.Value, "`\"")
+					}
+				}
+			}
+		}
+	})
+
+	read := map[string]bool{}
+	walkGo(root, func(path string, f *ast.File) {
+		// A _test.go reader is not a reader: a test that asserts the value is honoured proves the
+		// variable exists, not that the service consults it.
+		if strings.HasSuffix(path, "_test.go") {
+			return
+		}
+		ast.Inspect(f, func(n ast.Node) bool {
+			switch v := n.(type) {
+			case *ast.Field:
+				if v.Tag != nil {
+					if m := readEnvNameRE.FindStringSubmatch(v.Tag.Value); m != nil {
+						read[m[1]] = true
+					}
+				}
+			case *ast.CallExpr:
+				sel, ok := v.Fun.(*ast.SelectorExpr)
+				if !ok || len(v.Args) == 0 {
+					return true
+				}
+				if sel.Sel.Name != "Getenv" && sel.Sel.Name != "LookupEnv" {
+					return true
+				}
+				switch arg := v.Args[0].(type) {
+				case *ast.BasicLit:
+					if arg.Kind == token.STRING {
+						read[strings.Trim(arg.Value, "`\"")] = true
+					}
+				case *ast.Ident:
+					if val, ok := consts[arg.Name]; ok {
+						read[val] = true
+					}
+				}
+			}
+			return true
+		})
+	})
+
+	var dead []string
+	for name := range rendered {
+		if read[name] || containsStr(goCommonEnv, name) || containsStr(ex.envReadBy, name) {
+			continue
+		}
+		dead = append(dead, name)
+	}
+	if len(dead) == 0 {
+		return
+	}
+	sort.Strings(dead)
+	for _, name := range dead {
+		r.fail("chart-env-is-read", rendered[name],
+			"renders %s and NO Go file reads it. A chart env with no reader is indistinguishable "+
+				"from a working one: it is documented, it is set per-cluster, the chart says the "+
+				"behaviour is configured, and the service never consults it. leartech-artifact-api "+
+				"carried LEARTECH_AUTH_EXTRA_ACCEPTED_AUDIENCES in exactly this state for two "+
+				"sessions while every rule above passed.\n\n    Either read it, delete it, or — if "+
+				"something OTHER than this binary reads it — declare `env-read-by %s` in "+
+				".authconformance with a reason.", name, name)
+	}
 }
 
 // ── the scope vocabulary a repo holds in CODE ───────────────────────────────

@@ -50,13 +50,39 @@ func (fx fixture) build(t *testing.T) string {
 	}
 	write(t, filepath.Join(root, "go.mod"), goMod)
 
-	// Every fixture is an auth consumer unless it overrides main.go.
+	// Every fixture is an auth consumer, and it reads the two required env vars the way the estate
+	// does — an envconfig-tagged struct fed to auth.NewVerifier. A fixture that renders
+	// LEARTECH_AUTH_ISSUER and LEARTECH_AUTH_AUDIENCE without reading them is precisely the
+	// dead-knob shape `chart-env-is-read` exists to fail, so the default fixture has to be a real
+	// service. config.go is written even when a test overrides main.go, because the env reads live
+	// there and each such test is about a DIFFERENT rule.
+	// ...but only for a fixture that IS a go-common auth consumer: a test asserting that a
+	// non-auth chart is SKIPPED must not be turned into a consumer by this file.
+	isAuthConsumer := true
+	if m, ok := fx.files["main.go"]; ok {
+		isAuthConsumer = strings.Contains(m, "leartech-go-common/pkg/auth")
+	}
+	if _, ok := fx.files["config.go"]; !ok && isAuthConsumer {
+		write(t, filepath.Join(root, "config.go"), `package main
+
+import "github.com/mikelear/leartech-go-common/pkg/auth"
+
+type authEnv struct {
+	Issuer   string `+"`"+`env:"LEARTECH_AUTH_ISSUER"`+"`"+`
+	Audience string `+"`"+`env:"LEARTECH_AUTH_AUDIENCE"`+"`"+`
+}
+
+func verifierConfig(e authEnv) auth.VerifierConfig {
+	return auth.VerifierConfig{Issuer: e.Issuer, Audience: e.Audience}
+}
+`)
+	}
 	if _, ok := fx.files["main.go"]; !ok {
 		write(t, filepath.Join(root, "main.go"), `package main
 
 import "github.com/mikelear/leartech-go-common/pkg/auth"
 
-func main() { _, _ = auth.NewVerifier(nil, auth.VerifierConfig{}) }
+func main() { _, _ = auth.NewVerifier(nil, verifierConfig(authEnv{})) }
 `)
 	}
 	for rel, content := range fx.files {
@@ -114,6 +140,7 @@ func run(t *testing.T, root string) []string {
 	checkGoCommonFloor(root, &r)
 	hasOutbound := checkGoSource(root, &r, &ev)
 	checkChart(root, ex, hasOutbound, &r)
+	checkChartEnvIsRead(root, ex, &r)
 	checkScopeSets(root, &r)
 	prof := loadProfile(root, &r, ev)
 	checkProfile(prof, ev, &r)
@@ -976,4 +1003,134 @@ func rulesOf(rules []string) map[string]bool {
 		out[r] = true
 	}
 	return out
+}
+
+// ── a chart env the code never reads ───────────────────────────────────────
+
+// THE DEFECT THIS RULE EXISTS FOR. leartech-artifact-api rendered
+// LEARTECH_AUTH_EXTRA_ACCEPTED_AUDIENCES, documented it in values.yaml, set it per-cluster in the
+// umbrella — and no code read it, and the repo had no multi-audience middleware. Two sessions were
+// spent on the wrong layer, because the chart said the audience was accepted and the runtime said 401.
+//
+// proven-by: TestChartEnvNotReadInCodeFails
+func TestChartEnvNotReadInCodeFails(t *testing.T) {
+	root := fixture{
+		files: map[string]string{},
+		chartEnv: "        - name: LEARTECH_AUTH_ISSUER\n          value: \"x\"\n" +
+			"        - name: LEARTECH_AUTH_AUDIENCE\n          value: \"y\"\n" +
+			"        - name: LEARTECH_AUTH_EXTRA_ACCEPTED_AUDIENCES\n          value: \"z\"\n",
+	}.build(t)
+
+	if got := rulesOf(run(t, root)); !got["chart-env-is-read"] {
+		t.Fatalf("a chart env nothing reads passed; rules=%v", got)
+	}
+}
+
+// The control that matters: the SAME chart, with the variable read through the envconfig tag the
+// estate actually uses, passes. So the rule is about whether the code consults the value, not about
+// the variable's name.
+//
+// proven-by: TestChartEnvReadByStructTagPasses
+func TestChartEnvReadByStructTagPasses(t *testing.T) {
+	root := fixture{
+		files: map[string]string{
+			"internal/config/config.go": `package config
+
+type Auth struct {
+	Extra []string ` + "`" + `env:"LEARTECH_AUTH_EXTRA_ACCEPTED_AUDIENCES"` + "`" + `
+	Aud   string   ` + "`" + `env:"LEARTECH_AUTH_AUDIENCE"` + "`" + `
+	Iss   string   ` + "`" + `env:"LEARTECH_AUTH_ISSUER"` + "`" + `
+}
+`,
+		},
+		chartEnv: "        - name: LEARTECH_AUTH_ISSUER\n          value: \"x\"\n" +
+			"        - name: LEARTECH_AUTH_AUDIENCE\n          value: \"y\"\n" +
+			"        - name: LEARTECH_AUTH_EXTRA_ACCEPTED_AUDIENCES\n          value: \"z\"\n",
+	}.build(t)
+
+	if got := rulesOf(run(t, root)); got["chart-env-is-read"] {
+		t.Fatalf("a variable read through an env tag was still flagged; rules=%v", got)
+	}
+}
+
+// The other way the estate reads env: os.Getenv with a literal. Both must count, or the rule punishes
+// a style choice rather than a defect.
+//
+// proven-by: TestChartEnvReadByGetenvPasses
+func TestChartEnvReadByGetenvPasses(t *testing.T) {
+	root := fixture{
+		files: map[string]string{
+			"internal/config/config.go": `package config
+
+import "os"
+
+func Issuer() string { return os.Getenv("LEARTECH_AUTH_ISSUER") }
+func Aud() string    { return os.Getenv("LEARTECH_AUTH_AUDIENCE") }
+func Extra() string  { return os.Getenv("LEARTECH_AUTH_EXTRA_ACCEPTED_AUDIENCES") }
+`,
+		},
+		chartEnv: "        - name: LEARTECH_AUTH_ISSUER\n          value: \"x\"\n" +
+			"        - name: LEARTECH_AUTH_AUDIENCE\n          value: \"y\"\n" +
+			"        - name: LEARTECH_AUTH_EXTRA_ACCEPTED_AUDIENCES\n          value: \"z\"\n",
+	}.build(t)
+
+	if got := rulesOf(run(t, root)); got["chart-env-is-read"] {
+		t.Fatalf("a variable read through os.Getenv was still flagged; rules=%v", got)
+	}
+}
+
+// A test-file "reader" is not a reader: a test asserting the value is honoured proves the variable
+// exists, not that the service consults it. That distinction is the whole rule.
+func TestChartEnvReadOnlyInATestIsStillDead(t *testing.T) {
+	root := fixture{
+		files: map[string]string{
+			"internal/config/config_test.go": `package config
+
+import "os"
+
+func readExtra() string { return os.Getenv("LEARTECH_AUTH_EXTRA_ACCEPTED_AUDIENCES") }
+`,
+		},
+		chartEnv: "        - name: LEARTECH_AUTH_ISSUER\n          value: \"x\"\n" +
+			"        - name: LEARTECH_AUTH_AUDIENCE\n          value: \"y\"\n" +
+			"        - name: LEARTECH_AUTH_EXTRA_ACCEPTED_AUDIENCES\n          value: \"z\"\n",
+	}.build(t)
+
+	if got := rulesOf(run(t, root)); !got["chart-env-is-read"] {
+		t.Fatalf("a test-only reader satisfied the rule; rules=%v", got)
+	}
+}
+
+// Scoped to the auth prefix on purpose: a blanket "every rendered env must be read" would fire on
+// variables a sidecar or the kubelet consumes, and a rule that noisy gets waived everywhere.
+//
+// proven-by: TestChartEnvOutsideAuthPrefixIsNotChecked
+func TestChartEnvOutsideAuthPrefixIsNotChecked(t *testing.T) {
+	root := fixture{
+		files: map[string]string{},
+		chartEnv: "        - name: LEARTECH_AUTH_ISSUER\n          value: \"x\"\n" +
+			"        - name: LEARTECH_AUTH_AUDIENCE\n          value: \"y\"\n" +
+			"        - name: SOME_SIDECAR_SETTING\n          value: \"z\"\n",
+	}.build(t)
+
+	if got := rulesOf(run(t, root)); got["chart-env-is-read"] {
+		t.Fatalf("a non-auth variable was checked; rules=%v", got)
+	}
+}
+
+// An exemption without a reason is a silent bypass, so it is refused — the same posture
+// `.authprofile` and every other declaration in this estate takes.
+func TestChartEnvReadByNeedsAReason(t *testing.T) {
+	root := fixture{
+		files: map[string]string{},
+		chartEnv: "        - name: LEARTECH_AUTH_ISSUER\n          value: \"x\"\n" +
+			"        - name: LEARTECH_AUTH_AUDIENCE\n          value: \"y\"\n" +
+			"        - name: LEARTECH_AUTH_EXTRA_ACCEPTED_AUDIENCES\n          value: \"z\"\n",
+		authConfFile: "env-read-by: LEARTECH_AUTH_EXTRA_ACCEPTED_AUDIENCES\n",
+	}.build(t)
+
+	got := rulesOf(run(t, root))
+	if !got["exemption"] {
+		t.Fatalf("a reasonless env-read-by was accepted; rules=%v", got)
+	}
 }
