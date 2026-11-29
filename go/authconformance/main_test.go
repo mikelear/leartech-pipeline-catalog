@@ -114,6 +114,7 @@ func run(t *testing.T, root string) []string {
 	checkGoCommonFloor(root, &r)
 	hasOutbound := checkGoSource(root, &r, &ev)
 	checkChart(root, ex, hasOutbound, &r)
+	checkScopeSets(root, &r)
 	prof := loadProfile(root, &r, ev)
 	checkProfile(prof, ev, &r)
 
@@ -909,4 +910,70 @@ func TestNewS2SClientExternalJobExempt(t *testing.T) {
 	if has(run(t, root), "single-client-owner") {
 		t.Fatal("an s2s CR with s2s-clients-external declared was wrongly flagged")
 	}
+}
+
+// ── the scope vocabulary ───────────────────────────────────────────────────
+
+// A capability scope named in code is invisible to every chart-shaped gate: a chart can grant one
+// nothing asks for, or code can name one no chart grants. Measured on leartech-ba-service's compiled
+// request list, where the auth chart granted leartechapi:subscriptions:read and the CLI never asked.
+//
+// proven-by: TestScopeConstantWithoutDeclarationFails
+func TestScopeConstantWithoutDeclarationFails(t *testing.T) {
+	root := fixture{files: map[string]string{}}.build(t)
+	write(t, filepath.Join(root, "internal/clusters/config.go"), `package clusters
+
+const ScopeKeysRead = "leartechapi:gateway:keys_read"
+
+func DefaultScopes() []string { return []string{ScopeKeysRead} }
+`)
+
+	if got := rulesOf(run(t, root)); !got["scope-vocabulary-declared"] {
+		t.Fatalf("a repo naming a capability scope in code passed; rules=%v", got)
+	}
+}
+
+// The control: the same repo, with the vocabulary declared and a reason per scope, passes. So the rule
+// is a declaration requirement and not a blanket objection to scopes in code.
+//
+// proven-by: TestDeclaredScopeConstantsPass
+func TestDeclaredScopeConstantsPass(t *testing.T) {
+	root := fixture{files: map[string]string{}}.build(t)
+	write(t, filepath.Join(root, "internal/clusters/config.go"), `package clusters
+
+const ScopeKeysRead = "leartechapi:gateway:keys_read"
+`)
+	write(t, filepath.Join(root, ".scoperequests"),
+		"leartechapi:gateway:keys_read|the CLI's `keys list` calls the gateway's list-keys route\n")
+
+	if got := rulesOf(run(t, root)); got["scope-vocabulary-declared"] {
+		t.Fatalf("a declared scope was still a finding; rules=%v", got)
+	}
+}
+
+// A reasonless declaration is refused: a scope whose reason is absent is a scope nobody thought about,
+// which is the state the rule exists to prevent.
+//
+// proven-by: TestScopeDeclarationNeedsAReason
+func TestScopeDeclarationNeedsAReason(t *testing.T) {
+	root := fixture{files: map[string]string{}}.build(t)
+	write(t, filepath.Join(root, "internal/clusters/config.go"), `package clusters
+
+const ScopeKeysRead = "leartechapi:gateway:keys_read"
+`)
+	write(t, filepath.Join(root, ".scoperequests"), "leartechapi:gateway:keys_read\n")
+
+	if got := rulesOf(run(t, root)); !got["scope-vocabulary-declared"] {
+		t.Fatalf("a reasonless scope declaration passed; rules=%v", got)
+	}
+}
+
+// rulesOf turns the fired rules into a set, so each test names the rule it is about and cannot pass on
+// another rule's objection.
+func rulesOf(rules []string) map[string]bool {
+	out := map[string]bool{}
+	for _, r := range rules {
+		out[r] = true
+	}
+	return out
 }

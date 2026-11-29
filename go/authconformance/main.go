@@ -303,6 +303,7 @@ func main() {
 	checkGoCommonFloor(root, &r)
 	hasOutboundLeg := checkGoSource(root, &r, &ev)
 	checkChart(root, ex, hasOutboundLeg, &r)
+	checkScopeSets(root, &r)
 
 	// Profile last: it reports what the earlier walks proved, so it must run
 	// after them.
@@ -620,6 +621,148 @@ func walkGoFset(root string, fset *token.FileSet, fn func(string, *ast.File)) {
 		fn(path, f)
 		return nil
 	})
+}
+
+// ── the scope vocabulary a repo holds in CODE ───────────────────────────────
+
+// scopeLiteralRE matches a capability scope as a Go string literal.
+var scopeLiteralRE = regexp.MustCompile(`^"leartechapi:[a-z0-9_]+:[a-z0-9_]+"$`)
+
+// scopeConstants returns every capability scope this file declares as a CONSTANT.
+//
+// WHY CONSTANTS AND NOT CALL SITES. A scope string appears in code in exactly two shapes: a named
+// constant (`const ScopeKeysRead = "leartechapi:gateway:keys_read"`), which every RequireScope call and
+// every request list then refers to by NAME, and a bare literal. The names are the vocabulary, and they
+// are invisible to every chart-shaped gate — a chart can grant a scope that no constant asks for, or a
+// constant can name one no chart grants, and neither side can see the other. Measured on
+// leartech-ba-service 2026-11-29:
+//
+//	internal/clusters/config.go  ScopeKeysRead = "leartechapi:gateway:keys_read"
+//	                             DefaultScopes() = []string{ScopeKeysRead, …}     <- the CLI's REQUEST list
+//
+// The auth chart granted `leartechapi:subscriptions:read`; the CLI never asked for it; every MCP call
+// died with `invalid_scope`, and no gate on either side could see both halves at once.
+func scopeConstants(f *ast.File) []string {
+	var out []string
+	for _, d := range f.Decls {
+		gd, ok := d.(*ast.GenDecl)
+		if !ok || gd.Tok != token.CONST {
+			continue
+		}
+		for _, spec := range gd.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+			for _, v := range vs.Values {
+				bl, ok := v.(*ast.BasicLit)
+				if !ok || bl.Kind != token.STRING {
+					continue
+				}
+				if scopeLiteralRE.MatchString(bl.Value) {
+					out = append(out, strings.Trim(bl.Value, `"`))
+				}
+			}
+		}
+	}
+	return out
+}
+
+// declaredScopes reads `.scoperequests`, `<scope>|<why>` one per line.
+//
+// A repo that holds a capability scope in code must say, per scope, WHY — the same shape as
+// test/go/orphan_tools.txt and .authprofile. The format is deliberate: the reason is what a reviewer
+// argues with, and a scope whose reason is "needed" is a scope nobody thought about.
+func declaredScopes(root string) (map[string]string, error) {
+	b, err := os.ReadFile(filepath.Join(root, ".scoperequests"))
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]string{}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		scope, why, _ := strings.Cut(line, "|")
+		if strings.TrimSpace(why) == "" {
+			return nil, fmt.Errorf(".scoperequests: %q has no reason. A scope without one is a scope "+
+				"nobody thought about", strings.TrimSpace(scope))
+		}
+		out[strings.TrimSpace(scope)] = strings.TrimSpace(why)
+	}
+	return out, nil
+}
+
+// checkScopeSets fails a repo that holds capability scopes in code without declaring the vocabulary.
+//
+// Why a DECLARATION and not a comparison: the other side — what the issuer's DCR ceiling allows, and
+// what a service's routes require — lives in other repos. A per-repo gate cannot read those, and
+// pretending to would report green on exactly the drift it claims to catch. So this rule proves the
+// vocabulary is DECLARED, and scopedrift proves the declarations agree across repos. The same split
+// chartstd makes between a render rule and its tier 2.
+//
+// proven-by: TestScopeConstantWithoutDeclarationFails
+// proven-by: TestDeclaredScopeConstantsPass
+func checkScopeSets(root string, r *report) {
+	held := map[string]string{} // scope -> first file
+	walkGo(root, func(path string, f *ast.File) {
+		if strings.HasSuffix(path, "_test.go") {
+			return
+		}
+		for _, s := range scopeConstants(f) {
+			if _, seen := held[s]; !seen {
+				held[s] = path
+			}
+		}
+	})
+	if len(held) == 0 {
+		return
+	}
+
+	declared, err := declaredScopes(root)
+	if err != nil {
+		r.fail("scope-vocabulary-declared", ".scoperequests",
+			"this repo names %d capability scope(s) in code and has no .scoperequests declaring them "+
+				"(%v).\n\n    A scope in code is invisible to every chart-shaped gate: a chart can "+
+				"grant one nothing asks for, or code can name one no chart grants, and neither side "+
+				"sees the other. leartech-ba-service's compiled request list is exactly that — the "+
+				"auth chart granted leartechapi:subscriptions:read, the CLI never asked, and every MCP "+
+				"call died with invalid_scope.\n\n    Write .scoperequests, one per line, "+
+				"`<scope>|<why>`:\n\n%s",
+			len(held), err, sampleScopeDeclarations(held))
+		return
+	}
+
+	var undeclared []string
+	for s := range held {
+		if _, ok := declared[s]; !ok {
+			undeclared = append(undeclared, s)
+		}
+	}
+	if len(undeclared) == 0 {
+		return
+	}
+	sort.Strings(undeclared)
+	r.fail("scope-vocabulary-declared", ".scoperequests",
+		"names %d capability scope(s) in code that .scoperequests does not declare: %s.\n\n"+
+			"    A compiled scope is how a client starts asking for one the issuer may not grant, or "+
+			"a service starts admitting one nothing enforces — silently, because neither side is in "+
+			"a chart. Declare it with a reason, and let scopedrift prove the declarations agree.",
+		len(undeclared), strings.Join(undeclared, ", "))
+}
+
+func sampleScopeDeclarations(held map[string]string) string {
+	scopes := make([]string, 0, len(held))
+	for s := range held {
+		scopes = append(scopes, s)
+	}
+	sort.Strings(scopes)
+	var b strings.Builder
+	for _, s := range scopes {
+		fmt.Fprintf(&b, "    %s|<which route enforces it, or which call site asks for it>\n", s)
+	}
+	return b.String()
 }
 
 // ── chart ──────────────────────────────────────────────────────────────────
