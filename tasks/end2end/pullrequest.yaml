@@ -140,6 +140,35 @@ spec:
             test -x /workspace/bin/prpost
             test -f /workspace/bin/leartech-go.mk
             echo "==> provided /workspace/bin/{prpost,leartech-go.mk}"
+        # THE PREVIEW MUST BE SELF-CONTAINED, and the end2end suite is where that is decided.
+        #
+        # A check that cannot see its own preview must not go looking further out. Measured on
+        # leartech-ba-service: lib-target.sh defaulted its namespace to `jx-staging` when it could not find
+        # the deployment, and 12-maestro-dispatch.sh listed pods with `-A` and exec'd into another
+        # namespace's Hydra — so a preview run that could not find its own subject read PRODUCTION instead
+        # and could pass on it.
+        #
+        # A script that can `exit 77` declares itself cluster-only, and its namespace-crossing calls are
+        # reported as notes with the skip that makes them honest. A script that reaches out with NO skip
+        # fails: that one runs in a preview.
+        #
+        # -notes until the existing suites are cleaned up: ba-service alone has 22 scripts that can skip.
+        # The inventory is the work list; the flag is deleted once it is clean.
+        - image: ghcr.io/mikelear/leartech-checkers:0.60.3
+          name: preview-scope
+          resources: {}
+          script: |
+            #!/bin/sh
+            set -eu
+            if ! command -v previewscope >/dev/null; then
+              echo 'FAIL: previewscope missing from the checkers image; the self-containment gate is NOT running' >&2
+              exit 1
+            fi
+            if [ ! -d end2end ]; then
+              echo '==> no end2end/ directory, so there is no suite to judge'
+              exit 0
+            fi
+            previewscope -end2end end2end -notes
         - image: ghcr.io/mikelear/leartech-checkers:0.60.4
           name: sp-variables
           resources: {}
