@@ -197,7 +197,7 @@ spec:
         # Kick the Renovate cronjob so any UMBRELLA pinning this service chart gets
         # a bump PR within minutes (not next Monday) — the go-common pattern.
         # Idempotent; non-fatal. A service under an umbrella relies on this.
-        - image: ghcr.io/jenkins-x/jx-boot:3.17.129
+        - image: ghcr.io/jenkins-x/jx-boot:3.17.130
           name: trigger-renovate
           resources: {}
           script: |

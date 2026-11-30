@@ -153,7 +153,7 @@ spec:
         # deployment is owned by an umbrella publishes its chart and nothing
         # else; the umbrella's pin bump IS the deploy trigger, so this kick is
         # what closes the loop fast.
-        - image: ghcr.io/jenkins-x/jx-boot:3.17.129
+        - image: ghcr.io/jenkins-x/jx-boot:3.17.130
           name: trigger-renovate
           resources: {}
           script: |
