@@ -341,7 +341,7 @@ find.
 warning: it has no legitimate runtime-minted form. A chart naming an account it does not
 ship is a chart that works on exactly one cluster.
 
-### S10 — `envFrom` and volume sources must be objects the render creates
+### S10 — `envFrom` and volume sources are REPORTED, not failed
 
 The same defect one layer down, and worse to diagnose: the pod **starts** and then cannot
 read what it mounts.
@@ -356,6 +356,17 @@ read what it mounts.
 A source marked `optional: true` is **not** a hard reference and is not checked — the
 control fixture in `testdata/uncreated-envfrom` carries one, because a rule that ignored
 `optional` would fail a correct chart.
+
+**Severity: a note, not a finding, and the reason is measured.** One chart's render cannot
+tell *"a sibling release in this same namespace ships it"* from *"nobody ships it"*.
+`leartech-infra-umbrella`, rendered with its components ON, mounts Secret `auth-postgresql`
+and Secret `auth-mongodb` — both provisioned by an `ExternalSecret` owned by a **different
+chart** in that namespace (`auth-resources`). As a failure, S10 reported two findings on a
+chart that is right; a checker that cries wolf is switched off within a week.
+
+So **S9 fails and S10 reports**, and the asymmetry is the point: `serviceAccountName` has no
+runtime-minted form and no cross-release owner — an account the chart does not ship is an
+account only one cluster has. A Secret can legitimately belong to the namespace.
 
 ### The escape hatch, and why it needs a reason
 

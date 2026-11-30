@@ -298,6 +298,17 @@ func checkReferences(objs []obj) []Finding {
 		return "", false
 	}
 
+	// note is S10's severity, and the reason is measured. ONE chart's render cannot tell "a sibling
+	// release in this same namespace ships this Secret" from "nobody ships it": rendered with its
+	// components on, leartech-infra-umbrella mounts Secret auth-postgresql and auth-mongodb, both of
+	// which an ExternalSecret owned by a DIFFERENT chart in that namespace provisioners. S10 as a
+	// failure would have reported two findings on a correct chart — and a checker that cries wolf is
+	// switched off within a week. So S9 fails (serviceAccountName has no runtime-minted form and no
+	// cross-release owner) and S10 reports.
+	note := func(rule string, o obj, detail string) {
+		fmt.Printf("  note  %s %s %s: %s\n", rule, o.Kind, where(o), detail)
+	}
+
 	report := func(rule string, o obj, key, detail string) {
 		if why, ok := allowed(o, key); ok {
 			fmt.Printf("  note  %s %s: %s — allowed: %s\n", o.Kind, o.Name, key, why)
@@ -346,9 +357,10 @@ func checkReferences(objs []obj) []Finding {
 						if name == "" || exists(kind, name, o.NS) {
 							continue
 						}
-						report("S10", o, kind+"/"+name, fmt.Sprintf(
-							"imports %s %s through envFrom, and this render creates no %s %s%s. The "+
-								"pod starts and then cannot read its own configuration.",
+						note("S10", o, fmt.Sprintf(
+							"imports %s %s through envFrom, and this render creates no %s %s%s. That "+
+								"is only a defect if nothing else does: a sibling release in the same "+
+								"namespace (an ExternalSecret, a CNPG Cluster) is a legitimate owner.",
 							kind, name, kind, name, inNamespace(o.NS)))
 					}
 				}
@@ -363,9 +375,10 @@ func checkReferences(objs []obj) []Finding {
 				if name == "" || exists(kind, name, o.NS) {
 					continue
 				}
-				report("S10", o, kind+"/"+name, fmt.Sprintf(
-					"mounts %s %s as a volume, and this render creates no %s %s%s. The pod starts and "+
-						"then cannot mount it.", kind, name, kind, name, inNamespace(o.NS)))
+				note("S10", o, fmt.Sprintf(
+					"mounts %s %s as a volume, and this render creates no %s %s%s. Only a defect if "+
+						"nothing else ships it — check the namespace before treating it as one.",
+					kind, name, kind, name, inNamespace(o.NS)))
 			}
 		}
 	}
