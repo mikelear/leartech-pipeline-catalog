@@ -34,6 +34,14 @@ func TestRulesFireOnRealEstateShapes(t *testing.T) {
 		// The console-api line, verbatim: `enabled: false` cannot disable the
 		// object because sprig's `default` treats false as empty.
 		{dir: "bool-default", wantRules: []string{"S8"}, chart: true, templates: true},
+		// The forge-umbrella line, verbatim: a Deployment naming a ServiceAccount no object in the
+		// render creates, which is a packaging error that reports as a rollout failure.
+		{dir: "uncreated-serviceaccount", wantRules: []string{"S9"}},
+		// The same defect one layer down, plus the control that matters: a volume source marked
+		// optional is not a hard reference and must not be flagged.
+		{dir: "uncreated-envfrom", wantRules: []string{"S10"}},
+		// The escape hatch, and what makes it one: a reason. Without it the finding stands.
+		{dir: "uncreated-allowed"},
 	}
 
 	for _, tc := range cases {
@@ -47,7 +55,7 @@ func TestRulesFireOnRealEstateShapes(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			findings := checkObjects(docs, wantStore)
+			findings := append(checkObjects(docs, wantStore), checkReferences(docs)...)
 			if tc.chart {
 				findings = append(findings, checkValues(filepath.Join("testdata", tc.dir))...)
 			}

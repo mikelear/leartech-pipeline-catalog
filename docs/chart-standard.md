@@ -318,6 +318,81 @@ GSM problem.
 author looked at: they set the value they believed in and the object agreed with the
 default either way.
 
+### S9 — a workload's `serviceAccountName` must be an account the render creates
+
+```yaml
+serviceAccountName: lighthouse-keeper   # exists in the BUILD cluster's forgejo namespace, nowhere else
+```
+
+`leartech-forge-umbrella` shipped this in a subchart. On a customer cluster the ReplicaSet
+could not create a pod **at all**:
+
+```
+Error creating: pods "forge-webhooks-79496874bb-" is forbidden:
+  error looking up service account forgejo/lighthouse-keeper:
+  serviceaccount "lighthouse-keeper" not found
+```
+
+and the Deployment sat at `0/1` for 35 minutes until `ProgressDeadlineExceeded` — a
+**packaging** error reported as a **rollout** failure, which is why it took a deploy to
+find.
+
+`serviceAccountName` is the strongest case for this rule and the reason it is not just a
+warning: it has no legitimate runtime-minted form. A chart naming an account it does not
+ship is a chart that works on exactly one cluster.
+
+### S10 — `envFrom` and volume sources must be objects the render creates
+
+The same defect one layer down, and worse to diagnose: the pod **starts** and then cannot
+read what it mounts.
+
+| reference | must be created by the render |
+|---|---|
+| `containers[]/initContainers[].envFrom[].secretRef.name` | a `Secret` |
+| `containers[]/initContainers[].envFrom[].configMapRef.name` | a `ConfigMap` |
+| `volumes[].secret.secretName` | a `Secret` |
+| `volumes[].configMap.name` | a `ConfigMap` |
+
+A source marked `optional: true` is **not** a hard reference and is not checked — the
+control fixture in `testdata/uncreated-envfrom` carries one, because a rule that ignored
+`optional` would fail a correct chart.
+
+### The escape hatch, and why it needs a reason
+
+Some references *are* runtime-minted: cert-manager's webhook CA, envoy-gateway's
+self-signed material. Those declare it on the referencing object:
+
+```yaml
+metadata:
+  annotations:
+    chart-standard/allow-uncreated: "ServiceAccount/cert-manager-webhook — minted by cert-manager's ca-injector at first reconcile"
+```
+
+The annotation names the object **and** the reason, and `chartstd` prints it as a `note`
+with the reason attached, so the exemption is auditable rather than absent. An entry
+without a reason does not exempt anything — the same posture `.authprofile`,
+`orphan_tools.txt` and `.authconformance` take everywhere else in this estate.
+
+`sp-cluster-gitops/scripts/check-secret-mounts.py` enforces the same property across
+**worlds**, with an allow-list and a reason per entry. S9/S10 are that rule at the
+**chart** layer, where it prevents the chart being published at all.
+
+### A chart that renders nothing is not a clean chart
+
+`helm template` on an umbrella whose every component is gated `enabled: false` emits **one
+newline**. `chartstd` already refuses that render outright —
+
+```
+chartstd: … rendered no objects. This tool cannot pass vacuously — a render that produces
+nothing means the render command is wrong, not that the chart is clean
+```
+
+— so the remaining gap is not a rule, it is **coverage**: `leartech-forge-umbrella` did not
+run the chart-standard task at all (`.lighthouse/jenkins-x/` held the helm task, whose steps
+are `helm lint` plus the repo's own Go tests; `helm template` was not part of it). A rule
+cannot fire in a pipeline that never starts. That is checked at the estate level instead,
+where a repo can be seen from outside itself.
+
 ### T1/T2 — an off-switch must be proven by rendering it off
 
 S8 catches the *spelling* of the bug in #32. It cannot catch the class: any chart

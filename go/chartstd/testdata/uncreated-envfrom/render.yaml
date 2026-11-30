@@ -1,0 +1,31 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+  namespace: demo
+spec:
+  template:
+    spec:
+      serviceAccountName: app
+      containers:
+        - name: app
+          image: example/app:1.0.0
+          envFrom:
+            - configMapRef:
+                name: app-config
+            - secretRef:
+                name: app-token
+      volumes:
+        - name: scripts
+          configMap:
+            name: app-scripts
+        - name: optional-extra
+          configMap:
+            name: not-shipped-but-optional
+            optional: true
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: app
+  namespace: demo
