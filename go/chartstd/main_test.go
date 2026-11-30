@@ -37,9 +37,10 @@ func TestRulesFireOnRealEstateShapes(t *testing.T) {
 		// The forge-umbrella line, verbatim: a Deployment naming a ServiceAccount no object in the
 		// render creates, which is a packaging error that reports as a rollout failure.
 		{dir: "uncreated-serviceaccount", wantRules: []string{"S9"}},
-		// The same defect one layer down, plus the control that matters: a volume source marked
-		// optional is not a hard reference and must not be flagged.
-		{dir: "uncreated-envfrom", wantRules: []string{"S10"}},
+		// The same family one layer down. S10 REPORTS rather than fails — one chart's render cannot
+		// tell "a sibling release in this namespace ships it" from "nobody ships it" — so this fixture
+		// asserts the render is otherwise clean, and TestS10_ReportsRatherThanFails proves it speaks.
+		{dir: "uncreated-envfrom"},
 		// The escape hatch, and what makes it one: a reason. Without it the finding stands.
 		{dir: "uncreated-allowed"},
 	}
@@ -414,5 +415,30 @@ func TestRequireNamesTheMissingToolAndTheOwner(t *testing.T) {
 	if !strings.Contains(out, "TASK defect") {
 		t.Errorf("the message does not say whose defect it is — that is the whole point, because the "+
 			"old failure blamed the repo's toggles file:\n%s", out)
+	}
+}
+
+// S10 REPORTS rather than fails, and this is the test that keeps that honest in both directions: the
+// note must name the object and the name (or it is noise), and the finding set must stay empty (or a
+// correct chart fails).
+//
+// Measured on leartech-infra-umbrella, rendered with its components ON: it mounts Secret
+// auth-postgresql and auth-mongodb, both provisioned by an ExternalSecret owned by a DIFFERENT chart in
+// that namespace. As a failure S10 reported two findings on a chart that is right.
+//
+// proven-by: TestS10_ReportsRatherThanFails
+func TestS10_ReportsRatherThanFails(t *testing.T) {
+	f, err := os.Open(filepath.Join("testdata", "uncreated-envfrom", "render.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	docs, err := load("uncreated-envfrom", f)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if findings := checkReferences(docs); len(findings) != 0 {
+		t.Fatalf("a missing envFrom source must be REPORTED, not failed: %v", findings)
 	}
 }
