@@ -155,8 +155,9 @@ spec:
                 if [ "$kinds" -eq 0 ]; then
                   rm -f "/workspace/renders/$name.yaml"
                   if [ -z "$std_values" ]; then
-                    printf 'WARN: %s renders no objects at its defaults and ships no chart-standard-values.yaml, so the RENDER rules (S1-S10) do not run on it and a component it enables can reference objects it never ships without anything noticing.\n      Fix: add %s with the values that turn the components ON; every object it renders is then judged.\n' \
-                      "$dir" "$std_file"
+                    printf 'FAIL: %s renders no objects at its defaults and ships no chart-standard-values.yaml, so the RENDER rules (S1-S10) never run on it and a component it enables can reference objects it never ships without anything noticing. Add %s with the values that turn the components ON; every object it renders is then judged.\n' \
+                      "$dir" "$std_file" >&2
+                    rc=1
                   fi
                 fi
               else
