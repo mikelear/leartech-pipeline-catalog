@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: app-renamed
+  namespace: demo
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+  namespace: demo
+spec:
+  template:
+    spec:
+      # THE MEASURED DEFECT, leartech-forge-umbrella 2026-11-29: an account that exists in ONE
+      # cluster's namespace and in no render. On a customer cluster the ReplicaSet could not create a
+      # pod at all and the rollout sat at 0/1 until ProgressDeadlineExceeded.
+      serviceAccountName: lighthouse-keeper
+      containers:
+        - name: app
+          image: example/app:1.0.0

@@ -1,0 +1,17 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: app
+  namespace: demo
+  annotations:
+    # Some references ARE runtime-minted — cert-manager webhook CA, envoy-gateway self-signed
+    # material. The exemption names the object AND the reason, so it arrives in a diff where a
+    # reviewer can disagree with it.
+    chart-standard/allow-uncreated: "ServiceAccount/cert-manager-webhook — minted by cert-manager's ca-injector at first reconcile"
+spec:
+  template:
+    spec:
+      serviceAccountName: cert-manager-webhook
+      containers:
+        - name: app
+          image: example/app:1.0.0

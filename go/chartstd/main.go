@@ -23,6 +23,14 @@
 //	    cluster; templating it puts a value in git that is right for one cluster.
 //	S1b an ExternalSecret's store name is never empty after render
 //	    a value that templated to nothing means nobody supplied it.
+//	S9  a workload's serviceAccountName names a ServiceAccount the render creates
+//	    leartech-forge-umbrella shipped `serviceAccountName: lighthouse-keeper`, an account that
+//	    existed in ONE cluster's namespace. On a customer cluster the ReplicaSet could not create a
+//	    pod at all — `error looking up service account forgejo/lighthouse-keeper: not found` — and it
+//	    sat at 0/1 for 35 minutes as ProgressDeadlineExceeded. A PACKAGING error reported as a
+//	    rollout failure, found by deploying because no rule read the render as a closed set.
+//	S10 a workload's envFrom / volume secret or configMap references are created by the render
+//	    the same defect one layer down: the pod starts and then cannot find what it mounts.
 package main
 
 import (
@@ -227,6 +235,200 @@ func checkObjects(docs []obj, wantStore string) []Finding {
 // It is a source rule, not a render rule, because the bug is invisible in the
 // render that the author looked at: they set the value they believed in, and the
 // object appeared or did not, and either way it agreed with the default.
+// uncreatedAllow is the annotation that exempts ONE reference, with a reason, because some
+// references are legitimately to runtime-minted objects: cert-manager's webhook CA, envoy-gateway's
+// self-signed material. The annotation names the referenced object and why, so the exemption arrives
+// in a diff where a reviewer can disagree with it — the shape `.authprofile`, `orphan_tools.txt` and
+// every other declaration in this estate takes.
+//
+//	chart-standard/allow-uncreated: "ServiceAccount/cert-manager-webhook — minted by cert-manager's own ca-injector"
+const uncreatedAllowAnnotation = "chart-standard/allow-uncreated"
+
+// checkReferences treats a render as a CLOSED SET and fails a reference to an object it does not
+// create. Measured on leartech-forge-umbrella: a Deployment named a ServiceAccount that existed only
+// in the build cluster's namespace, so on a customer cluster the ReplicaSet could not create a pod and
+// the rollout failed with a message about service accounts in a namespace.
+//
+// Only references that MUST be satisfied at pod-creation or container-start are checked. A hostname, a
+// label selector or an Ingress backend are resolved by something else at a different time, and failing
+// them here would be a rule about a different question.
+//
+// proven-by: TestS9_ServiceAccountTheRenderDoesNotCreate
+// proven-by: TestS9_ServiceAccountTheRenderCreates
+// proven-by: TestS9_AnnotationExemptsOneReferenceWithAReason
+// proven-by: TestS10_EnvFromAndVolumeReferencesMustBeCreated
+// proven-by: TestS10_ReferenceFromAnotherNamespaceIsNotOursToCheck
+func checkReferences(objs []obj) []Finding {
+	var out []Finding
+
+	// What this render creates, per namespace. An empty namespace is "wherever it lands", so a
+	// reference in a namespaced object with no namespace matches either.
+	have := map[string]bool{} // Kind/name[/namespace]
+	add := func(kind, name, ns string) {
+		if name == "" || name == "<nil>" {
+			return
+		}
+		have[kind+"/"+name] = true
+		if ns != "" && ns != "<nil>" {
+			have[kind+"/"+name+"/"+ns] = true
+		}
+	}
+	for _, o := range objs {
+		add(o.Kind, o.Name, o.NS)
+	}
+
+	exists := func(kind, name, ns string) bool {
+		if have[kind+"/"+name] {
+			return true
+		}
+		return ns != "" && ns != "<nil>" && have[kind+"/"+name+"/"+ns]
+	}
+
+	// allowed reports the reason an object's annotation gives for one reference, if any.
+	allowed := func(o obj, key string) (string, bool) {
+		for _, line := range strings.Split(o.Annots[uncreatedAllowAnnotation], "\n") {
+			ref, why, ok := strings.Cut(line, "—")
+			if !ok {
+				continue
+			}
+			if strings.TrimSpace(ref) == key && strings.TrimSpace(why) != "" {
+				return strings.TrimSpace(why), true
+			}
+		}
+		return "", false
+	}
+
+	report := func(rule string, o obj, key, detail string) {
+		if why, ok := allowed(o, key); ok {
+			fmt.Printf("  note  %s %s: %s — allowed: %s\n", o.Kind, o.Name, key, why)
+			return
+		}
+		out = append(out, Finding{rule, o.Kind + " " + where(o), detail})
+	}
+
+	for _, o := range objs {
+		switch o.Kind {
+		case "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job", "CronJob":
+		default:
+			continue
+		}
+		pod := podSpec(o)
+		if pod == nil {
+			continue
+		}
+
+		// S9 — the service account. The strongest case: it has no legitimate runtime-minted form,
+		// so a chart naming an account it does not ship is a chart that works on exactly one cluster.
+		if sa, ok := pod["serviceAccountName"].(string); ok && sa != "" && sa != "<nil>" {
+			if !exists("ServiceAccount", sa, o.NS) {
+				report("S9", o, "ServiceAccount/"+sa, fmt.Sprintf(
+					"sets serviceAccountName: %s, and this render creates no ServiceAccount %s%s. "+
+						"On any cluster where that account does not already exist the pod cannot be "+
+						"created at all: \"error looking up service account <ns>/%s: not found\", and "+
+						"the rollout fails as ProgressDeadlineExceeded — a packaging error reported as "+
+						"a rollout failure. Ship the account, or name one this namespace has.",
+					sa, sa, inNamespace(o.NS), sa))
+			}
+		}
+
+		// S10 — the things a container mounts or imports from. A missing one starts the pod and
+		// fails when it reads them, which is later and harder to attribute.
+		for _, key := range []string{"containers", "initContainers"} {
+			list, _ := pod[key].([]any)
+			for _, c := range list {
+				cm, _ := c.(map[string]any)
+				envFrom, _ := cm["envFrom"].([]any)
+				for _, e := range envFrom {
+					m, _ := e.(map[string]any)
+					for field, kind := range map[string]string{"secretRef": "Secret", "configMapRef": "ConfigMap"} {
+						ref, _ := m[field].(map[string]any)
+						name, _ := ref["name"].(string)
+						if name == "" || exists(kind, name, o.NS) {
+							continue
+						}
+						report("S10", o, kind+"/"+name, fmt.Sprintf(
+							"imports %s %s through envFrom, and this render creates no %s %s%s. The "+
+								"pod starts and then cannot read its own configuration.",
+							kind, name, kind, name, inNamespace(o.NS)))
+					}
+				}
+			}
+		}
+		volumes, _ := pod["volumes"].([]any)
+		for _, v := range volumes {
+			m, _ := v.(map[string]any)
+			for field, kind := range map[string]string{"secret": "Secret", "configMap": "ConfigMap"} {
+				src, _ := m[field].(map[string]any)
+				name, _ := srcName(src, field)
+				if name == "" || exists(kind, name, o.NS) {
+					continue
+				}
+				report("S10", o, kind+"/"+name, fmt.Sprintf(
+					"mounts %s %s as a volume, and this render creates no %s %s%s. The pod starts and "+
+						"then cannot mount it.", kind, name, kind, name, inNamespace(o.NS)))
+			}
+		}
+	}
+	return out
+}
+
+// srcName reads a volume source's object name. A secret volume names it `secretName`; a configMap
+// volume names it `name`. Both are optional, and an optional source is not a hard reference.
+func srcName(src map[string]any, field string) (string, bool) {
+	if src == nil {
+		return "", false
+	}
+	if opt, ok := src["optional"].(bool); ok && opt {
+		return "", false
+	}
+	if field == "secret" {
+		if n, ok := src["secretName"].(string); ok {
+			return n, true
+		}
+		return "", false
+	}
+	n, _ := src["name"].(string)
+	return n, true
+}
+
+// podSpec digs out the pod template spec of whichever workload shape this is.
+func podSpec(o obj) map[string]any {
+	spec, _ := o.Raw["spec"].(map[string]any)
+	if spec == nil {
+		return nil
+	}
+	if _, ok := spec["containers"]; ok {
+		return spec // a bare Pod, if one ever appears
+	}
+	tmpl, _ := spec["template"].(map[string]any)
+	if tmpl == nil {
+		if jt, ok := spec["jobTemplate"].(map[string]any); ok { // CronJob
+			tmpl, _ = jt["spec"].(map[string]any)
+			tmpl, _ = tmpl["template"].(map[string]any)
+		}
+	}
+	if tmpl == nil {
+		return nil
+	}
+	pod, _ := tmpl["spec"].(map[string]any)
+	return pod
+}
+
+func inNamespace(ns string) string {
+	if ns == "" || ns == "<nil>" {
+		return ""
+	}
+	return " in namespace " + ns
+}
+
+// where names an object the way a reader greps for it.
+func where(o obj) string {
+	if o.NS == "" || o.NS == "<nil>" {
+		return o.Name
+	}
+	return o.Name + "/" + o.NS
+}
+
 var boolDefault = regexp.MustCompile(`\|\s*default\s+(true|false)\b`)
 
 var (
@@ -459,6 +661,10 @@ func main() {
 	}
 
 	findings := checkObjects(all, wantStore)
+	// Cross-references are a RENDER question, so they run over every render given at once: an
+	// umbrella's component lives in the same render as the workload that names it, and a check that
+	// saw one document at a time could not answer "does this render create it".
+	findings = append(findings, checkReferences(all)...)
 	var notes []Finding
 
 	if toggleDecl != "" {
@@ -514,7 +720,7 @@ func main() {
 
 	if len(findings) == 0 {
 		fmt.Printf("==> chartstd: %d object(s) from %d render(s), no findings "+
-			"(S1b, S2, S3, S4, S5, S6, S8, S10, T1, T2)\n", len(all), len(renders))
+			"(S1b, S2, S3, S4, S5, S6, S8, S9, S10, T1, T2)\n", len(all), len(renders))
 		return
 	}
 	for _, f := range findings {
