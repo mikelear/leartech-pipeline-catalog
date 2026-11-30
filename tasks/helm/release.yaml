@@ -108,7 +108,7 @@ spec:
             : "${DOCKER_REGISTRY_ORG:=${JX_DOCKER_REGISTRY_ORG:-}}"
             : "${KANIKO_FLAGS:=${JX_KANIKO_FLAGS:-}}"
             spvariables
-        - image: ghcr.io/jenkins-x/jx-boot:3.17.129
+        - image: ghcr.io/jenkins-x/jx-boot:3.17.130
           name: promote-changelog
           resources: {}
           script: |
@@ -129,7 +129,7 @@ spec:
             git push --force origin v$VERSION
 
             jx changelog create --version v${VERSION} --output-markdown ../changelog.md
-        - image: ghcr.io/jenkins-x/jx-boot:3.17.129
+        - image: ghcr.io/jenkins-x/jx-boot:3.17.130
           name: promote-helm-release
           resources: {}
           script: |

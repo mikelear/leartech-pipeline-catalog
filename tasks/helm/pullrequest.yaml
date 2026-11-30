@@ -118,7 +118,7 @@ spec:
             : "${KANIKO_FLAGS:=${JX_KANIKO_FLAGS:-}}"
             spvariables
 
-        - image: ghcr.io/jenkins-x/jx-boot:3.17.129
+        - image: ghcr.io/jenkins-x/jx-boot:3.17.130
           name: chart-lint
           resources: {}
           script: |
@@ -224,7 +224,7 @@ spec:
             echo "==> built chart.test ($(stat -c%s /workspace/source/chart.test) bytes, static)"
           onError: continue
 
-        - image: ghcr.io/jenkins-x/jx-boot:3.17.129
+        - image: ghcr.io/jenkins-x/jx-boot:3.17.130
           name: chart-tests
           resources: {}
           script: |
