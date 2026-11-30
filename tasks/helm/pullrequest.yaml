@@ -139,21 +139,25 @@ spec:
               helm dependency build "$dir" || rc=1
               echo "==> helm lint $dir"
               helm lint "$dir" || rc=1
+              std_file="$dir/chart-standard-values.yaml"
+              std_values=""
+              [ -f "$std_file" ] && std_values="$std_file"
+              if [ -n "$std_values" ] && ! helm template chart-standard "$dir" -f "$std_values" \
+                   > "/workspace/renders/$name.std.yaml" 2>"/workspace/renders/$name.std-err"; then
+                printf 'FAIL: %s does not render with its own chart-standard-values.yaml, so the values meant to be judged are the finding: %s\n' \
+                  "$dir" "$(head -n 1 "/workspace/renders/$name.std-err" | cut -c1-200)" >&2
+                rc=1
+                rm -f "/workspace/renders/$name.std.yaml"
+              fi
               if helm template chart-standard "$dir" > "/workspace/renders/$name.yaml" 2>"/workspace/renders/$name.render-err"; then
-                # An umbrella whose components are ALL off renders zero objects, and
-                # that is legitimate for a template chart: measured on
-                # leartech-forge-umbrella, whose every toggle defaults false. The
-                # render rules need objects to judge; the SOURCE rules do not.
-                #
-                # chartstd still refuses to pass an empty render — a check over
-                # nothing is not a check — so the task must not hand it one.
                 kinds=$(grep -c '^kind:' "/workspace/renders/$name.yaml" 2>/dev/null || true)
                 [ -n "$kinds" ] || kinds=0
                 if [ "$kinds" -eq 0 ]; then
-                  echo "NOTE: $dir renders no objects with its own defaults (every component"
-                  echo "      off). The render rules cannot run on it; the source rules can,"
-                  echo "      and they are where the tenant rule lives."
                   rm -f "/workspace/renders/$name.yaml"
+                  if [ -z "$std_values" ]; then
+                    printf 'WARN: %s renders no objects at its defaults and ships no chart-standard-values.yaml, so the RENDER rules (S1-S10) do not run on it and a component it enables can reference objects it never ships without anything noticing.\n      Fix: add %s with the values that turn the components ON; every object it renders is then judged.\n' \
+                      "$dir" "$std_file"
+                  fi
                 fi
               else
                 echo "NOTE: $dir does not render with its own defaults — its consumer supplies"
@@ -175,20 +179,25 @@ spec:
             set -uo pipefail
             shopt -s nullglob
             rc=0
-            # chartstd is the only place S1-S10 are enforced. This task is where
-            # every umbrella's PR arrives, and it did not invoke it — which is how
-            # 0.0.130 shipped a tenant GSA and a tenant project to every customer
-            # while the standard said it could not.
+            # chartstd is the only place S1-S10 are enforced.
             for c in charts/*/Chart.yaml; do
               dir=$(dirname "$c"); name=$(basename "$dir")
               echo "==> chartstd -tenant $dir"
               chartstd -tenant "$dir" || rc=1
-              if [ -f "/workspace/renders/$name.yaml" ]; then
-                echo "==> chartstd -store (render rules) $dir"
-                args=(-store leartech-secrets -render "/workspace/renders/$name.yaml" \
-                      -chart "$dir" -templates)
+              args=(-store leartech-secrets -chart "$dir" -templates)
+              rendered=""
+              for r in "$name.yaml" "$name.std.yaml"; do
+                if [ -f "/workspace/renders/$r" ]; then
+                  args+=(-render "/workspace/renders/$r")
+                  rendered="$rendered $r"
+                fi
+              done
+              if [ -n "$rendered" ]; then
+                echo "==> chartstd -store (render rules) $dir — judging:$rendered"
                 [ -f "$dir/chart-standard-toggles.yaml" ] && args+=(-toggles "$dir/chart-standard-toggles.yaml")
                 chartstd "${args[@]}" || rc=1
+              else
+                echo "==> chartstd -store skipped for $dir: no render to judge"
               fi
             done
             [ "$rc" -eq 0 ] || { echo "FAIL: the chart standard found something above" >&2; }
