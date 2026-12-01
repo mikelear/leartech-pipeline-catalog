@@ -121,8 +121,15 @@ spec:
             rc=$?
             set -e
             tail -n 120 /workspace/.ng-build.log
-            printf '%s\n' "$rc" > /workspace/.ng-build.rc
-            [ "$rc" -eq 0 ] || exit "$rc"
+            # Write the rc file only on failure: its existence is what the
+            # downstream steps skip on ([ -f ] && exit 0). Writing it on a
+            # success (rc=0) skipped the container build + preview deploy on
+            # every run, so no preview came up and end2end-ui reported
+            # "preview never reached stable ready state".
+            if [ "$rc" -ne 0 ]; then
+              printf '%s\n' "$rc" > /workspace/.ng-build.rc
+              exit "$rc"
+            fi
           onError: continue
         - image: ghcr.io/mikelear/leartech-checkers:0.66.2
           name: report
