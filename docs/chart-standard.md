@@ -204,6 +204,66 @@ the declaration rather than to teach the rule every spelling it might meet. Afte
 `tasks/helm`), so the rule exists *before* step 4 of `artifact-api#46` flips the chart's
 default — the order that issue asked for.
 
+### S14 — a service the browser is pointed at must also be a service its token is for
+
+```yaml
+# fires: `clusterApi` points the console at cluster-api …
+config:
+  api: ""
+  clusterApi: ""
+  auth:
+    audiences: [leartech-billing-service]        # … and no token will ever carry
+    scope: "openid profile email leartechapi"    #     aud=leartech-cluster-service
+```
+
+**Why this is not S12.** S12 is a chart that blocks the browser with a wrong *origin*; S14
+is a chart that points the browser at a service whose token it never asks for. Both fail
+only in the browser, both leave a healthy pod, and both are fixed by the deploy — but S14
+spans three files in two repos (the SPA's config, the auth-service client's allow-list, the
+API's own audience), and a person adding a screen to a console touches exactly one of them.
+
+**The contract, declared once per service:**
+
+```yaml
+config:
+  api: ""
+  clusterApi: ""
+  auth:
+    audiences: [leartech-billing-service, leartech-cluster-service]
+    scope: "openid profile email leartechapi leartechapi:billing:write leartechapi:cluster:write"
+  services:
+    billing:
+      baseUrl: api
+      audience: leartech-billing-service
+      scopes: [leartechapi:billing:write]
+    cluster:
+      baseUrl: clusterApi
+      audience: leartech-cluster-service
+      scopes: [leartechapi:cluster:write]
+```
+
+The rule then checks the three ways it drifts apart: a `*Api`/`*Url` config key with no
+`config.services` entry (the browser is pointed somewhere nothing describes), an audience
+absent from `config.auth.audiences` (the token never carries it), and a scope absent from
+`config.auth.scope` (the API refuses the capability).
+
+`baseUrl` may be empty — that deploy does not use the service. The audience and scopes are
+still required: they are the contract, not the address, and the empty default is exactly
+where the next override sets a URL.
+
+**Where it came from.** The control cluster, 2026-12-02. `billing-web`'s SPA was pointed at
+`cluster-api` while requesting `aud=leartech-billing-service` only, so the console's cluster
+screens could not authenticate however correct `cluster-api` was — and the same afternoon's
+CORS defect sat on top of it, one layer out: the chart rendered
+`LEARTECH_CORS_ALLOWED_ORIGINS` for hours while no Go file read it. Both are one shape,
+*value set on one side, nothing reads it on the other*, and both are now checked.
+
+**Known gap, stated rather than implied.** This rule reads the chart's `values.yaml`. What
+the *render* carries is checked by the chart's own tests, and what the cluster's Hydra
+client actually allows is checked by `leartech-auth-service`'s audience-intersection tests.
+Three rules, three halves of one contract — the seam is where the estate keeps losing
+tokens.
+
 ## Tier 3 — the target
 
 Everything above is true of a chart sitting on a laptop. None of it answers "would **this** cluster

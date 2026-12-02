@@ -1,0 +1,19 @@
+config:
+  api: ""
+  clusterApi: ""
+  auth:
+    clientId: frontend-services
+    scope: "openid profile email leartechapi leartechapi:billing:write leartechapi:cluster:write"
+    audiences:
+    - leartech-billing-service
+  services:
+    billing:
+      baseUrl: api
+      audience: leartech-billing-service
+      scopes:
+      - leartechapi:billing:write
+    cluster:
+      baseUrl: clusterApi
+      audience: leartech-cluster-service
+      scopes:
+      - leartechapi:cluster:write

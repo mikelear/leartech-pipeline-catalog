@@ -1,0 +1,8 @@
+config:
+  api: ""
+  clusterApi: ""
+  auth:
+    clientId: frontend-services
+    scope: "openid profile email leartechapi"
+    audiences:
+    - leartech-billing-service
