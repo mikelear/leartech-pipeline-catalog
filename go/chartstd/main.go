@@ -612,14 +612,15 @@ func main() {
 		findings = append(findings, originFindings(tenantCheck)...)
 		findings = append(findings, credentialFindings(tenantCheck)...)
 		findings = append(findings, spaFindings(tenantCheck)...)
+		findings = append(findings, subchartListFindings(tenantCheck)...)
 		if len(findings) == 0 {
-			fmt.Printf("==> chartstd: %s carries no tenant-specific or cluster-specific default and no unwired browser service (S10-S14)\n", tenantCheck)
+			fmt.Printf("==> chartstd: %s carries no tenant-specific or cluster-specific default, no unwired browser service and no replaced policy list (S10-S15)\n", tenantCheck)
 			return
 		}
 		for _, f := range findings {
 			fmt.Println(f)
 		}
-		fmt.Fprintf(os.Stderr, "\nFAIL: %d inherited-default or unwired-service finding(s) (S10-S14).\n", len(findings))
+		fmt.Fprintf(os.Stderr, "\nFAIL: %d inherited-default, unwired-service or replaced-list finding(s) (S10-S15).\n", len(findings))
 		os.Exit(1)
 	}
 

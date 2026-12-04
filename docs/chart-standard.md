@@ -264,6 +264,61 @@ client actually allows is checked by `leartech-auth-service`'s audience-intersec
 Three rules, three halves of one contract — the seam is where the estate keeps losing
 tokens.
 
+### S15 — an umbrella appends to a subchart's policy list; it never re-declares it
+
+```yaml
+# fires: four audiences REPLACE the seventeen the subchart declares
+leartech-auth-service:
+  oauth:
+    frontend:
+      audiences:
+      - leartech-auth-service
+      - leartech-billing-service
+      - leartech-ai-gateway
+      - https://leartech-mcp-servers-public-ship-proven.jx.leartech.com
+```
+
+**Why this is not "an overlay overriding a default".** Helm replaces a list, so the four
+entries above are not four additions — they are the *whole* list, and the thirteen the
+subchart names are gone. It stays that way through every future release: a default added
+later never arrives. On the build cluster, 2026-12-03, that is precisely how the console
+lost `aud=leartech-cluster-service` — the subchart declared seventeen and the client held
+five, and the browser's one broken screen was refused at `/oauth2/authorize`, before any
+service was called.
+
+**Why only policy lists, and only these names.** An overlay legitimately replaces plenty of
+lists: `tolerations`, `nodeSelector`, `imagePullSecrets`, `env`. "The overlay wins" is the
+intent there. The lists S15 judges are admission policies — the same class S11/S12 guards
+inside a single chart: who may call, and what a caller may ask for. Replacing one does not
+conflict, it silently narrows. The set is closed on purpose: `audience(s)`, `scopes`,
+`allowedOrigins`, `extraAcceptedAudiences`, `wsOriginPatterns`, `allowedNamespaces`,
+`allowedScopes`, `allowedAudiences`, `allowedRedirectUris`.
+
+**The correct shape** is an append-only slot on the subchart, or a subchart default complete
+enough that the umbrella need not name the key at all:
+
+```yaml
+# the subchart offers the slot …
+leartech-auth-service:
+  oauth:
+    frontend:
+      extraAudiences: [...]     # unioned with its defaults, de-duplicated
+      extraScopes: [...]
+```
+
+**A subchart that defaults the list EMPTY and requires it in its template is not this
+defect** — that is the documented contract from S12, and the rule stays silent on it.
+
+**Measured when it landed** (the umbrellas, with their subcharts vendored): 2 repositories
+fired — `leartech-infra-umbrella` (4 audiences replacing 17, and a 15-scope list replacing 5)
+and `leartech-ship-proven-umbrella` (`leartech-sp-web.config.auth.audiences`). Both then
+fixed by switching to the append-only slots. `leartech-ai-gateway-umbrella` and
+`leartech-forge-umbrella` were clean.
+
+**Where it runs:** the same `chartstd -tenant <chartDir>` entry point as S10–S14. It reads
+the subchart's own `values.yaml` out of `charts/`, so a vendored dependency is compared
+against the defaults that dependency actually ships — not against a copy in this file.
+
 ## Tier 3 — the target
 
 Everything above is true of a chart sitting on a laptop. None of it answers "would **this** cluster

@@ -1,0 +1,9 @@
+sub:
+  oauth:
+    frontend:
+      audiences:
+      - leartech-billing-service
+      - leartech-ai-gateway
+      scopes:
+      - openid
+      - leartechapi

@@ -1,0 +1,7 @@
+sub:
+  oauth:
+    frontend:
+      extraAudiences:
+      - https://mcp.example.com
+      extraScopes:
+      - leartechapi:gateway:chat

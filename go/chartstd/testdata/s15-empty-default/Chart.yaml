@@ -1,0 +1,7 @@
+apiVersion: v2
+name: umb
+version: 0.0.1
+dependencies:
+- name: sub
+  alias: sub
+  version: 1.0.0
