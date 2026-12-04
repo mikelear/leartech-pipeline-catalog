@@ -1,0 +1,4 @@
+sub:
+  cors:
+    allowedOrigins:
+    - https://console.example.com

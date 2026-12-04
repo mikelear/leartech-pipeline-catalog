@@ -1,0 +1,11 @@
+oauth:
+  frontend:
+    audiences:
+    - leartech-auth-service
+    - leartech-billing-service
+    - leartech-ai-gateway
+    - leartech-cluster-service
+    scopes:
+    - openid
+    - leartechapi
+    - leartechapi:cluster:write
