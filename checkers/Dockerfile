@@ -67,7 +67,7 @@ RUN set -eu; \
 
 # A shell is required: these run as Tekton step images, and a Tekton `script:`
 # block needs an interpreter. scratch would be smaller and unusable.
-FROM alpine:3.24
+FROM alpine:3.25
 # The tools a consumer STEP needs, not just the ones the checkers need.
 #
 # WHY THEY BELONG HERE. A Tekton task's steps are separate containers that share only
