@@ -1,12 +1,14 @@
 # npm audit presubmit — vulnerability check equivalent to govulncheck.
 #
-# Runs `npm audit --audit-level=${AUDIT_LEVEL}`. Default is `critical`
-# because the npm ecosystem generates enough HIGH transitive noise that
-# a HIGH default blocks legitimate PRs on dep graphs the service doesn't
-# actually use. Consumers that want stricter gating raise this to `high`.
+# Two audits, one gate.
+#
+# proven-by: TestAProductionFindingFailsTheStep
+# proven-by: TestADevOnlyFindingDoesNotFailTheStep
+# proven-by: TestThePostedOutcomeFollowsTheProductionVerdict
 #
 # Consumer-overridable via env:
-#   AUDIT_LEVEL  low | moderate | high | critical  (default: critical)
+#   AUDIT_LEVEL      low | moderate | high | critical  (default: critical) — PRODUCTION, gates
+#   AUDIT_DEV_LEVEL  low | moderate | high | critical  (default: high)     — development, reports
 apiVersion: tekton.dev/v1beta1
 kind: PipelineRun
 metadata:
@@ -46,26 +48,42 @@ spec:
           script: |
             #!/bin/sh
             set +e
+            AUDIT_LEVEL="${AUDIT_LEVEL:-critical}"
+            AUDIT_DEV_LEVEL="${AUDIT_DEV_LEVEL:-high}"
+            # /workspace in Tekton; the override exists so this task's own tests can
+            # run the script anywhere (see go/taskharness).
+            RC_DIR="${NPM_AUDIT_RC_DIR:-/workspace}"
+
+            # `npm audit` requires an existing lockfile. Templates that don't commit
+            # package-lock.json (first-clone state) get one generated on the fly — no
+            # deps downloaded, just the lockfile computed.
+            if [ ! -f package-lock.json ]; then
+              ( set -e
+                apk add --no-cache git
+                npm install --package-lock-only --legacy-peer-deps ) > "$RC_DIR/.npm-audit-setup.log" 2>&1
+            fi
+
+            # THE GATE. What ships.
             (
             set -e
-            apk add --no-cache git
-            AUDIT_LEVEL="${AUDIT_LEVEL:-critical}"
-            # `npm audit` requires an existing lockfile. Templates that
-            # don't commit package-lock.json (first-clone state) get one
-            # generated on the fly here — no deps downloaded, just the
-            # lockfile computed. Consumers should commit a real lockfile
-            # after their first `npm install`.
-            if [ ! -f package-lock.json ]; then
-              echo "==> no package-lock.json found; generating one (--package-lock-only)"
-              npm install --package-lock-only --legacy-peer-deps
-            fi
-            echo "==> npm audit --audit-level=$AUDIT_LEVEL"
-            npm audit --audit-level="$AUDIT_LEVEL"
-            ) > /workspace/.npm-audit.log 2>&1
+            echo "==> npm audit --omit=dev --audit-level=$AUDIT_LEVEL"
+            npm audit --omit=dev --audit-level="$AUDIT_LEVEL"
+            ) > "$RC_DIR/.npm-audit.log" 2>&1
             rc=$?
+
+            # proven-by: TestADevOnlyFindingDoesNotFailTheStep
+            (
             set -e
-            tail -n 120 /workspace/.npm-audit.log
-            printf '%s\n' "$rc" > /workspace/.npm-audit.rc
+            echo "==> npm audit --audit-level=$AUDIT_DEV_LEVEL"
+            npm audit --audit-level="$AUDIT_DEV_LEVEL"
+            ) > "$RC_DIR/.npm-audit-dev.log" 2>&1
+            dev_rc=$?
+
+            set -e
+            tail -n 120 "$RC_DIR/.npm-audit.log"
+            tail -n 40 "$RC_DIR/.npm-audit-dev.log"
+            printf '%s\n' "$rc" > "$RC_DIR/.npm-audit.rc"
+            printf '%s\n' "$dev_rc" > "$RC_DIR/.npm-audit.dev.rc"
             [ "$rc" -eq 0 ] || exit "$rc"
           onError: continue
         - image: ghcr.io/mikelear/leartech-checkers:0.66.17
@@ -103,27 +121,49 @@ spec:
           script: |
             #!/bin/bash
             set -uo pipefail
+            RC_DIR="${NPM_AUDIT_RC_DIR:-/workspace}"
             rc=0
-            [ -f /workspace/.npm-audit.rc ] && rc=$(cat /workspace/.npm-audit.rc)
-            if [ "$rc" -eq 0 ]; then
+            dev_rc=0
+            [ -f "$RC_DIR/.npm-audit.rc" ] && rc=$(cat "$RC_DIR/.npm-audit.rc")
+            [ -f "$RC_DIR/.npm-audit.dev.rc" ] && dev_rc=$(cat "$RC_DIR/.npm-audit.dev.rc")
+            level="${AUDIT_LEVEL:-critical}"
+            dev_level="${AUDIT_DEV_LEVEL:-high}"
+
+            if [ "$rc" -eq 0 ] && [ "$dev_rc" -eq 0 ]; then
               echo "==> npm audit passed; nothing to report"
               exit 0
             fi
-            level="${AUDIT_LEVEL:-critical}"
+
+            # One posting site: the sticky key is tool+cluster.
+            # proven-by: TestTheReportPostsOnceWithAFullPayload
+            # proven-by: TestThePostedOutcomeFollowsTheProductionVerdict
+            outcome=success
+            summary="production clean; development findings at $dev_level"
+            prod=clean
+            dev=dirty
+            log="$RC_DIR/.npm-audit-dev.log"
+            if [ "$rc" -ne 0 ]; then
+              outcome=failure
+              summary="production tree: npm audit ($level) exited $rc"
+              prod=dirty
+              log="$RC_DIR/.npm-audit.log"
+            fi
+            [ "$dev_rc" -eq 0 ] && dev=clean
+            grep -E '^[^ ]' "$log" | head -n 20 > /tmp/findings.txt || true
             {
-              printf '### :x: npm audit: **FAIL** `[%s]`\n\n' "${CLUSTER_ID:-}"
-              printf 'At `--audit-level=%s` (exit %s). A HIGH finding does not fail this\n' \
-                "$level" "$rc"
-              printf 'check by default; only at or above the level fails.\n\n'
+              printf '### npm audit `[%s]`: production **%s**, development **%s**\n\n' \
+                "${CLUSTER_ID:-}" "$prod" "$dev"
               printf '```\n'
-              head -n 40 /workspace/.npm-audit.log
+              head -n 40 "$log"
               printf '```\n'
             } > /tmp/body.md
-            prpost -tool npm-audit -check npm-audit -outcome failure \
-              -cluster "${CLUSTER_ID:-}" -summary "npm audit ($level) exited $rc" \
-              -body-file /tmp/body.md \
-              || echo "==> WARNING: comment not delivered; the check still fails"
-            exit "$rc"
+
+            prpost -tool npm-audit -check npm-audit -outcome "$outcome" \
+              -cluster "${CLUSTER_ID:-}" -summary "$summary" \
+              -body-file /tmp/body.md -failures-file /tmp/findings.txt \
+              || echo "==> WARNING: comment not delivered; the verdict is unchanged"
+            [ "$outcome" = failure ] && exit "$rc"
+            exit 0
   podTemplate:
     tolerations:
     - key: sku
