@@ -96,7 +96,7 @@ spec:
             : "${DOCKER_REGISTRY_ORG:=${JX_DOCKER_REGISTRY_ORG:-}}"
             : "${KANIKO_FLAGS:=${JX_KANIKO_FLAGS:-}}"
             spvariables
-        - image: golang:1.27.4-alpine
+        - image: golang:1.27.5-alpine
           name: build-make-build
           # `go build` of a real module (type-check + codegen) exceeds the inherited
           # 256Mi under node pressure. Reserve headroom to avoid eviction flakes.
