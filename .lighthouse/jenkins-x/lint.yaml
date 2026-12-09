@@ -85,7 +85,7 @@ spec:
             #!/bin/sh
             set -e
             sh test/go/version_pin_test.sh
-        - image: golangci/golangci-lint:v2.15.0
+        - image: golangci/golangci-lint:v2.16.0
           name: config-schema
           resources: {}
           script: |
