@@ -71,7 +71,7 @@ AUTHCONF_FILE ?=
 # leartech-dockerfiles builds red at once with no source change. Pinning in
 # one place means that arrives as one reviewed PR instead of a surprise.
 # renovate: datasource=docker depName=hadolint/hadolint
-HADOLINT_VERSION ?= v2.15.1-alpine
+HADOLINT_VERSION ?= v2.16.0
 HADOLINT_IMAGE ?= hadolint/hadolint:$(HADOLINT_VERSION)
 #
 # error, not hadolint's default of info. Measured across the 46 repos with a
