@@ -86,7 +86,7 @@ spec:
             printf '%s\n' "$dev_rc" > "$RC_DIR/.npm-audit.dev.rc"
             [ "$rc" -eq 0 ] || exit "$rc"
           onError: continue
-        - image: ghcr.io/mikelear/leartech-checkers:0.66.34
+        - image: ghcr.io/mikelear/leartech-checkers:0.66.35
           name: report
           resources: {}
           env:
