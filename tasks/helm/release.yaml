@@ -40,7 +40,7 @@ spec:
           script: |
             #!/usr/bin/env sh
             jx-release-version --tag > VERSION
-        - image: ghcr.io/mikelear/leartech-checkers:0.66.42
+        - image: ghcr.io/mikelear/leartech-checkers:0.66.43
           name: sp-variables
           resources:
             requests:
