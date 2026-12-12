@@ -49,10 +49,21 @@ spec:
             set -e
             apk add --no-cache git sed 2>/dev/null || true
 
+            # TAGS MAY BE PER IMAGE. A repo that publishes several images from one commit history cannot
+            # express "which image" in a single repo-level tag, so a consumer may set IMAGE_NAME and tag
+            # <image>/v<version>-<cluster>. Those win; a repo that sets nothing keeps the old shared lookup,
+            # and an image with no tag of its own yet inherits the shared one it was released under.
+            git fetch --tags --force origin 2>/dev/null || true
+            PLAIN=$(git tag -l "v*" | grep -E "^v[0-9]+[.][0-9]+[.][0-9]+$" | sed "s|^v||" | sort -V | tail -1)
             if [ -n "$CLUSTER_ID" ]; then
-              PREV=$(git tag -l "v*-${CLUSTER_ID}" --sort=-v:refname | head -1 | sed "s|^v||;s|-${CLUSTER_ID}\$||")
+              MINE=""
+              if [ -n "${IMAGE_NAME:-}" ]; then
+                MINE=$(git tag -l "${IMAGE_NAME}/v*-${CLUSTER_ID}" | sed "s|^${IMAGE_NAME}/v||;s|-${CLUSTER_ID}$||" | sort -V | tail -1)
+              fi
+              SHARED=$(git tag -l "v*-${CLUSTER_ID}" | sed "s|^v||;s|-${CLUSTER_ID}$||" | sort -V | tail -1)
+              PREV=${MINE:-${SHARED:-$PLAIN}}
             else
-              PREV=$(git tag -l "v*" --sort=-v:refname | grep -E "^v[0-9]+\.[0-9]+\.[0-9]+$" | head -1 | sed "s|^v||")
+              PREV=$PLAIN
             fi
             PREV=${PREV:-0.0.0}
             echo "computed previous version: $PREV  (cluster: ${CLUSTER_ID:-<none>})"
