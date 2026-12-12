@@ -1,0 +1,5 @@
+# leartech-sp-web 0.0.25, verbatim: the web app's own state, naming an in-estate service.
+config:
+  auth:
+    audiences:
+    - leartech-ai-gateway

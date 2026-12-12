@@ -1,0 +1,11 @@
+leartech-mobile-api:
+  auth:
+    audience: leartech-mobile-api
+    extraAcceptedAudiences:
+    - https://leartech-mcp-servers-public-ship-proven.jx.leartech.com
+leartech-sp-web:
+  config:
+    auth:
+      extraAudiences:
+      - https://leartech-mcp-servers-public-ship-proven.jx.leartech.com
+      - https://portal.jx.leartech.com
