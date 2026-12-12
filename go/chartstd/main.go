@@ -605,7 +605,8 @@ func main() {
 
 	if tenantCheck != "" {
 		// One entry point for the "a released chart must not carry this" rules: S10
-		// (tenant identity) and S11/S12 (an origin allow-list). They run together
+		// (tenant identity), S11/S12 (an origin allow-list), S16 (an audience list —
+		// the same kind of admission policy under a key shape neither of those reads). They run together
 		// because they answer one question -- what would a customer inherit? -- and a
 		// second invocation is a second thing to forget to add to a task.
 		findings := tenantFindings(tenantCheck)
@@ -613,14 +614,15 @@ func main() {
 		findings = append(findings, credentialFindings(tenantCheck)...)
 		findings = append(findings, spaFindings(tenantCheck)...)
 		findings = append(findings, subchartListFindings(tenantCheck)...)
+		findings = append(findings, audienceListFindings(tenantCheck)...)
 		if len(findings) == 0 {
-			fmt.Printf("==> chartstd: %s carries no tenant-specific or cluster-specific default, no unwired browser service and no replaced policy list (S10-S15)\n", tenantCheck)
+			fmt.Printf("==> chartstd: %s carries no tenant-specific or cluster-specific default, no unwired browser service, no replaced policy list and no defaulted audience list (S10-S16)\n", tenantCheck)
 			return
 		}
 		for _, f := range findings {
 			fmt.Println(f)
 		}
-		fmt.Fprintf(os.Stderr, "\nFAIL: %d inherited-default, unwired-service or replaced-list finding(s) (S10-S15).\n", len(findings))
+		fmt.Fprintf(os.Stderr, "\nFAIL: %d inherited-default, unwired-service, replaced-list or defaulted-audience finding(s) (S10-S16).\n", len(findings))
 		os.Exit(1)
 	}
 

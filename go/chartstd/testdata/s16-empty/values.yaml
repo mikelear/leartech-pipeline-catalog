@@ -1,0 +1,4 @@
+leartech-mobile-api:
+  auth:
+    audience: leartech-mobile-api
+    extraAcceptedAudiences: []

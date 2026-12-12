@@ -1,0 +1,5 @@
+leartech-mobile-api:
+  auth:
+    extraAcceptedAudiences:
+    - '{{ .Values.jxRequirements.ingress.domain | printf "https://mcp.%s" }}'
+    - ''

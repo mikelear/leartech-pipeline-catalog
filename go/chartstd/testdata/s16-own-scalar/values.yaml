@@ -1,0 +1,4 @@
+leartech-plan-api:
+  auth:
+    audience: leartech-plan-api
+    extraAcceptedAudiences: []
