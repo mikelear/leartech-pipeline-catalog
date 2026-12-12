@@ -404,3 +404,27 @@ func TestSourceProse_StillCountsAlongsideMarkdown(t *testing.T) {
 			"The markdown exemption must not leak to source.", r.comments)
 	}
 }
+
+// A COMMAND-LINE FLAG IS NOT A COMMENT. `--` is the SQL/Lua opener, and it also prefixes every flag on a
+// continuation line, so a kaniko invocation counted as prose and failed a change that added none.
+// proven-by: TestAContinuationLineFlag_IsNotProse
+func TestAContinuationLineFlag_IsNotProse(t *testing.T) {
+	r := evaluate(lines(
+		[2]string{".lighthouse/jenkins-x/x/release.yaml", `              --destination=registry/$IMAGE:$VERSION \`},
+		[2]string{".lighthouse/jenkins-x/x/release.yaml", `              --destination=registry/$IMAGE:$SHA_TAG`},
+	), allExist)
+	if r.comments != 0 {
+		t.Fatalf("a flag line counted as prose: %d", r.comments)
+	}
+
+	// and a real SQL/Lua comment still does
+	r = evaluate(lines([2]string{"db/migrate.sql", "-- why this index exists"}), allExist)
+	if r.comments != 1 {
+		t.Fatalf("a SQL comment was not counted: %d", r.comments)
+	}
+	// including the bare opener at end of line
+	r = evaluate(lines([2]string{"db/migrate.sql", "--"}), allExist)
+	if r.comments != 1 {
+		t.Fatalf("a bare opener was not counted: %d", r.comments)
+	}
+}

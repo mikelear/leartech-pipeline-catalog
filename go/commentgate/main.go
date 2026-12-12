@@ -56,7 +56,16 @@ var (
 	// which counted three `*)` arms in one Tekton pipeline as three prose
 	// comment lines and failed the gate on a change that added no prose.
 	// Observed on leartech-mcp-servers#113.
-	commentRe = regexp.MustCompile(`^\s*(//|#|--|\{\{/\*|\*(\s|$|/))`)
+	//
+	// `--` REQUIRES WHITESPACE AFTER IT. It is the SQL/Lua opener, and on its own it also matched every
+	// command-line flag written on a continuation line:
+	//
+	//	--destination=$PUSH_CONTAINER_REGISTRY/$DOCKER_REGISTRY_ORG/$IMAGE_NAME:$SEMVER \
+	//
+	// which counted a kaniko invocation as two prose comment lines and failed a change that added no prose
+	// at all. Measured on leartech-mcp-servers#206. Same class as the `*)` case arm and the indented shebang
+	// documented above: the opener is only a comment opener when nothing code-like follows it.
+	commentRe = regexp.MustCompile(`^\s*(//|#|--(\s|$)|\{\{/\*|\*(\s|$|/))`)
 
 	// Instructs a tool. Cannot be a false claim about behaviour.
 	// `^\s*#!` rather than `^#!`: a Tekton step's script is a YAML block scalar, so
