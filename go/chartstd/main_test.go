@@ -30,6 +30,8 @@ func TestRulesFireOnRealEstateShapes(t *testing.T) {
 		{dir: "double-claim", wantRules: []string{"S3"}},
 		{dir: "data-and-template", wantRules: []string{"S4"}},
 		{dir: "workload-identity", wantRules: []string{"S6"}},
+		{dir: "subpath-no-checksum", wantRules: []string{"S17"}},
+		{dir: "subpath-with-checksum"},
 		{dir: "todo-password", wantRules: []string{"S5"}, chart: true},
 		// The console-api line, verbatim: `enabled: false` cannot disable the
 		// object because sprig's `default` treats false as empty.

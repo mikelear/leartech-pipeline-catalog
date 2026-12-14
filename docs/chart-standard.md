@@ -546,3 +546,45 @@ the task renders `--set-string <path>=<off>` per toggle, and `chartstd` asserts:
 
 T3 is deliberately a note. Every chart in this estate has undeclared switches, and
 the useful first step is to make them **countable** rather than to red everything.
+
+### S17 — a subPath mount must carry a checksum, or the config never reaches the pod
+
+```yaml
+volumeMounts:
+  - name: runtime-config
+    mountPath: /usr/share/nginx/html/api.conf.json
+    subPath: api.conf.json          # kubelet NEVER refreshes this
+```
+
+kubelet refreshes a mounted ConfigMap's files on its sync TTL — **except** a `subPath`
+mount, which is a bind of the file as it stood when the container started. So the object
+the chart renders and the bytes the pod serves can differ indefinitely, and the pod is
+Ready the whole time.
+
+Measured on customer17, 2026-12-14. `leartech-sp-web`'s ConfigMap was synced and correct
+(`authority: https://hydra-sp-infra.customer17.shipproven.com`), the pod served the
+previous one (`…jx.leartech.com`), and the browser reported a **CORS error on
+`/.well-known/openid-configuration`** — the SPA was calling the build cluster's Hydra,
+which does not answer for that origin. A `rollout restart` fixed it and nothing in the
+chart would have.
+
+The fix is the standard Helm checksum annotation on the pod template:
+
+```yaml
+spec:
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/config-configmap.yaml") . | sha256sum }}
+```
+
+which changes the template hash and so replaces the pods.
+
+**Proven by a render rule**: a workload whose container mounts a ConfigMap or Secret
+volume with `subPath`, on a pod template with no `checksum/` annotation.
+
+Eight charts in the estate had the mount and none had the annotation:
+`leartech-sp-web`, `leartech-auth-ui`, `leartech-auth-admin-ui`,
+`leartech-ship-proven-website`, `leartech-mortgagesourcing-web` (all five cut from
+`leartech-angular-service-template`), and `leartech-maestro-service`,
+`leartech-mcp-connector`, `leartech-sc-event-listener(s)`.
