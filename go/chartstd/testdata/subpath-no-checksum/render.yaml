@@ -1,0 +1,30 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web-config
+  namespace: demo
+data:
+  api.conf.json: '{"authority":"https://hydra.example.com"}'
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: demo
+spec:
+  template:
+    metadata:
+      labels:
+        app: web
+    spec:
+      containers:
+        - name: web
+          volumeMounts:
+            - name: runtime-config
+              mountPath: /usr/share/nginx/html/api.conf.json
+              subPath: api.conf.json
+              readOnly: true
+      volumes:
+        - name: runtime-config
+          configMap:
+            name: web-config

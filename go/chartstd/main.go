@@ -186,6 +186,17 @@ func checkObjects(docs []obj, wantStore string) []Finding {
 			claimants[o.NS+"/"+o.Name] = append(claimants[o.NS+"/"+o.Name], claim{"Secret", where})
 		}
 
+		// S17 — a ConfigMap or Secret mounted with subPath is never refreshed by
+		// kubelet, so a change to it reaches the pod only when the pod is REPLACED.
+		// Nothing in a chart does that unless the pod template carries a checksum
+		// of the config, and without one the ConfigMap is right, the pod is Ready,
+		// and the staleness shows only in the browser. Measured on customer17,
+		// 2026-12-14: api.conf.json still named the BUILD cluster's Hydra after the
+		// synced ConfigMap named customer17's, and the console reported a CORS
+		// error on /.well-known/openid-configuration because it was calling an
+		// authority that does not answer for its origin.
+		out = append(out, subpathWithoutChecksum(o)...)
+
 		// S6 — the Workload Identity annotation belongs to terraform, after the
 		// KSA exists, per cluster.
 		if v, ok := o.Annots["iam.gke.io/gcp-service-account"]; ok {
@@ -754,4 +765,109 @@ func (m *multiFlag) String() string { return strings.Join(*m, ",") }
 func (m *multiFlag) Set(v string) error {
 	*m = append(*m, v)
 	return nil
+}
+
+// subpathWithoutChecksum is S17: a container that mounts a ConfigMap or Secret
+// volume with `subPath` on a pod template that carries no checksum annotation.
+//
+// kubelet updates a mounted ConfigMap's files on a TTL — EXCEPT a subPath mount,
+// which is a bind of the file as it existed when the container started. So the
+// object the chart renders and the bytes the pod serves can differ indefinitely,
+// and the only signal is a symptom in whatever consumed the config.
+//
+// The fix the estate uses is a pod-template annotation hashing the configmap
+// (`checksum/config: {{ include (print $.Template.BasePath "/config-configmap.yaml") . | sha256sum }}`),
+// which changes the template, which replaces the pods.
+func subpathWithoutChecksum(o obj) []Finding {
+	switch o.Kind {
+	case "Deployment", "StatefulSet", "DaemonSet", "ReplicaSet", "Job":
+	default:
+		return nil
+	}
+	tpl, _ := o.Spec["template"].(map[string]any)
+	if tpl == nil {
+		return nil
+	}
+	meta, _ := tpl["metadata"].(map[string]any)
+	for k := range stringMap(meta["annotations"]) {
+		if strings.HasPrefix(k, "checksum/") {
+			return nil
+		}
+	}
+	spec, _ := tpl["spec"].(map[string]any)
+	if spec == nil {
+		return nil
+	}
+	// names of the ConfigMap/Secret volumes this pod mounts
+	mounted := map[string]bool{}
+	for _, v := range asSlice(spec["volumes"]) {
+		vm, _ := v.(map[string]any)
+		if vm == nil {
+			continue
+		}
+		name, _ := vm["name"].(string)
+		if name == "" {
+			continue
+		}
+		if _, ok := vm["configMap"]; ok {
+			mounted[name] = true
+		}
+		if _, ok := vm["secret"]; ok {
+			mounted[name] = true
+		}
+	}
+	if len(mounted) == 0 {
+		return nil
+	}
+	var out []Finding
+	seen := map[string]bool{}
+	for _, key := range []string{"containers", "initContainers"} {
+		for _, c := range asSlice(spec[key]) {
+			cm, _ := c.(map[string]any)
+			if cm == nil {
+				continue
+			}
+			cname, _ := cm["name"].(string)
+			for _, m := range asSlice(cm["volumeMounts"]) {
+				mm, _ := m.(map[string]any)
+				if mm == nil {
+					continue
+				}
+				vname, _ := mm["name"].(string)
+				sub, _ := mm["subPath"].(string)
+				if sub == "" || !mounted[vname] {
+					continue
+				}
+				where := cname + ":" + vname + "/" + sub
+				if seen[where] {
+					continue
+				}
+				seen[where] = true
+				out = append(out, Finding{"S17",
+					o.Kind + " " + o.Name + " (" + o.Source + ")", fmt.Sprintf(
+						"mounts %q with subPath %q and the pod template has no checksum/ annotation. "+
+							"kubelet never refreshes a subPath mount, so a change to that config "+
+							"reaches the pod only when it is replaced — and nothing replaces it. "+
+							"Add a checksum/config annotation to spec.template.metadata.annotations "+
+							"(hashing the ConfigMap), or drop subPath so the directory is mounted "+
+							"and refreshed.", vname, sub)})
+			}
+		}
+	}
+	return out
+}
+
+func asSlice(v any) []any {
+	s, _ := v.([]any)
+	return s
+}
+
+func stringMap(v any) map[string]string {
+	out := map[string]string{}
+	if m, ok := v.(map[string]any); ok {
+		for k, val := range m {
+			out[k], _ = val.(string)
+		}
+	}
+	return out
 }
