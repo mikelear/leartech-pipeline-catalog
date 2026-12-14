@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -30,12 +29,25 @@ type DeclaredContract struct {
 		Port             int    `yaml:"port"`
 		VersionAnchor    *bool  `yaml:"versionAnchor"`
 		Gate             string `yaml:"gate"`
-		Probes           []struct {
+		// AuthProbe is the route a suite uses to prove that the service REFUSES a
+		// token minted for someone else. Every audience check needs one, because the
+		// property is "401 here, 200 there" — and it needs the same route everywhere
+		// to be comparable. Declared, not assumed: 17 repos' packs hardcode
+		// /api/v1/example, which a service is free not to expose, and a 404 then
+		// reads as "admitted" in a check that reports the opposite of the truth.
+		AuthProbe string `yaml:"authProbe"`
+		Probes    []struct {
 			URL  string `yaml:"url"`
 			Want int    `yaml:"want"`
 			Note string `yaml:"note"`
 		} `yaml:"probes"`
-		Seeds []string `yaml:"seeds"`
+		// Setup replaces hand-written setup scripts with the catalog's menu. Each entry
+		// names a verb and its parameters; see setup.go for the closed set.
+		Setup []DeclaredSetup `yaml:"setup"`
+		// Bespoke is the declared exception: a script the menu does not cover, in a
+		// preview.
+		// only, and it carries a reason a reviewer can weigh.
+		Bespoke []Bespoke `yaml:"bespoke"`
 	} `yaml:"preview"`
 	UI struct {
 		Probe string `yaml:"probe"`
@@ -52,8 +64,11 @@ type Contract struct {
 	Port          int
 	VersionAnchor bool
 	Gate          GateMode
+	AuthProbe     string
 	Probes        []Probe
 	Seeds         []string
+	Setup         []Setup
+	Bespoke       []Bespoke
 	UIProbe       string
 }
 
@@ -112,7 +127,7 @@ func LoadContract(repoDir string) (*Contract, []string) {
 	if err != nil {
 		return nil, []string{fmt.Sprintf(
 			"%s: not readable (%v). A repo with an end2end pack must declare its preview: "+
-				"healthPath, and optionally service/port/gate/probes/seeds. "+
+				"healthPath, and optionally service/port/gate/setup/bespoke. "+
 				"See docs/end2end-preview.md.", ContractFile, err)}
 	}
 	var d DeclaredContract
@@ -147,6 +162,15 @@ func LoadContract(repoDir string) (*Contract, []string) {
 				"so it would produce %q.", ContractFile, c.HealthPath, "http://host"+c.HealthPath))
 	}
 
+	if probe := strings.TrimSpace(d.Preview.AuthProbe); probe != "" {
+		if !strings.HasPrefix(probe, "/") {
+			findings = append(findings, fmt.Sprintf(
+				"%s: preview.authProbe %q does not start with / — it is appended to the base URL.",
+				ContractFile, probe))
+		} else {
+			c.AuthProbe = probe
+		}
+	}
 	c.Service = d.Preview.Service
 	c.Port = d.Preview.Port
 	if d.Preview.VersionAnchor != nil {
@@ -188,7 +212,40 @@ func LoadContract(repoDir string) (*Contract, []string) {
 		c.Probes = append(c.Probes, Probe{URL: p.URL, Want: want, Note: p.Note})
 	}
 
-	c.Seeds = d.Preview.Seeds
+	for i, raw := range d.Preview.Setup {
+		step, stepFindings := resolveSetup(raw)
+		c.Setup = append(c.Setup, step)
+		for _, f := range stepFindings {
+			findings = append(findings, fmt.Sprintf("%s: setup[%d]: %s", ContractFile, i, f))
+		}
+	}
+	for i, b := range d.Preview.Bespoke {
+		if strings.TrimSpace(b.Script) == "" {
+			findings = append(findings, fmt.Sprintf(
+				"%s: bespoke[%d] has no `script`. A declared exception names the file it "+
+					"covers, or the declaration excuses nothing.", ContractFile, i))
+			continue
+		}
+		if strings.TrimSpace(b.Reason) == "" {
+			findings = append(findings, fmt.Sprintf(
+				"%s: bespoke[%d] (%s) has no `reason`. Without one a reviewer cannot tell "+
+					"an unavoidable procedure from an unfinished menu verb, which is how a "+
+					"repo ends up with three of them.", ContractFile, i, b.Script))
+		}
+		// A bespoke script against staging is refused outright: the one script in the
+		// estate that repairs shared-state damage exists because another repo's bespoke
+		// setup poisoned a shared fixture.
+		if strings.EqualFold(strings.TrimSpace(b.Where), string(WhereStaging)) ||
+			strings.EqualFold(strings.TrimSpace(b.Where), string(WhereBoth)) {
+			findings = append(findings, fmt.Sprintf(
+				"%s: bespoke[%d] (%s) declares where: %s. A bespoke script runs in a preview "+
+					"only — staging is persistent and shared, and runs on every Observer "+
+					"dispatch, so an unproven procedure there can poison a sibling repo's "+
+					"fixtures. Use a menu verb, which is idempotent by construction.",
+				ContractFile, i, b.Script, b.Where))
+		}
+		c.Bespoke = append(c.Bespoke, b)
+	}
 	if strings.EqualFold(strings.TrimSpace(d.UI.Probe), "service") {
 		c.UIProbe = "service"
 	}
@@ -235,27 +292,24 @@ func (c *Contract) String() string {
 	}
 	fmt.Fprintf(&b, "versionAnchor: %v\n", c.VersionAnchor)
 	fmt.Fprintf(&b, "gate:          %s\n", c.Gate)
-	fmt.Fprintf(&b, "ui.probe:      %s\n", c.UIProbe)
-	if len(c.Probes) == 0 {
-		b.WriteString("probes:        none\n")
+	if c.AuthProbe == "" {
+		b.WriteString("authProbe:     (not declared — the audience checks have no route to test)\n")
 	} else {
-		b.WriteString("probes:\n")
-		for _, p := range c.Probes {
-			fmt.Fprintf(&b, "  - %s -> %d", p.URL, p.Want)
-			if p.Note != "" {
-				fmt.Fprintf(&b, "   (%s)", p.Note)
-			}
-			b.WriteString("\n")
+		fmt.Fprintf(&b, "authProbe:     %s\n", c.AuthProbe)
+	}
+	fmt.Fprintf(&b, "ui.probe:      %s\n", c.UIProbe)
+	if len(c.Setup) == 0 {
+		b.WriteString("setup:         none\n")
+	} else {
+		b.WriteString("setup (from the catalog's menu):\n")
+		for _, line := range setupPlan(c.Setup, WherePreview) {
+			fmt.Fprintf(&b, "  - %s\n", line)
 		}
 	}
-	if len(c.Seeds) == 0 {
-		b.WriteString("seeds:         none\n")
-	} else {
-		sorted := append([]string(nil), c.Seeds...)
-		sort.Strings(sorted)
-		b.WriteString("seeds:\n")
-		for _, s := range sorted {
-			fmt.Fprintf(&b, "  - %s\n", s)
+	if len(c.Bespoke) > 0 {
+		b.WriteString("bespoke (preview only, declared exception):\n")
+		for _, bs := range c.Bespoke {
+			fmt.Fprintf(&b, "  - %s: %s\n", bs.Script, bs.Reason)
 		}
 	}
 	return b.String()

@@ -31,12 +31,71 @@ spec:
         - image: uses:jenkins-x/jx3-pipeline-catalog/tasks/git-clone/git-clone-pr.yaml@versionStream
           name: ""
           resources: {}
-        - image: ghcr.io/jenkins-x/jx-boot:3.17.126
-          name: jx-variables
+        - image: ghcr.io/mikelear/leartech-checkers:0.55.3
+          name: sp-variables
           resources: {}
+          env:
+          - name: DOCKER_REGISTRY
+            valueFrom:
+              configMapKeyRef:
+                name: jx-cluster-config
+                key: DOCKER_REGISTRY
+                optional: true
+          - name: DOCKER_REGISTRY_ORG
+            valueFrom:
+              configMapKeyRef:
+                name: jx-cluster-config
+                key: DOCKER_REGISTRY_ORG
+                optional: true
+          - name: PUSH_CONTAINER_REGISTRY
+            valueFrom:
+              configMapKeyRef:
+                name: jx-cluster-config
+                key: PUSH_CONTAINER_REGISTRY
+                optional: true
+          - name: KANIKO_FLAGS
+            valueFrom:
+              configMapKeyRef:
+                name: jx-cluster-config
+                key: KANIKO_FLAGS
+                optional: true
+          - name: DOMAIN
+            valueFrom:
+              configMapKeyRef:
+                name: jx-cluster-config
+                key: DOMAIN
+                optional: true
+          - name: CLUSTER_ID
+            valueFrom:
+              configMapKeyRef:
+                name: jx-cluster-config
+                key: CLUSTER_ID
+                optional: true
+          - name: JX_DOCKER_REGISTRY
+            valueFrom:
+              configMapKeyRef:
+                name: jenkins-x-docker-registry
+                key: docker.registry
+                optional: true
+          - name: JX_DOCKER_REGISTRY_ORG
+            valueFrom:
+              configMapKeyRef:
+                name: jenkins-x-docker-registry
+                key: docker.registry.org
+                optional: true
+          - name: JX_KANIKO_FLAGS
+            valueFrom:
+              configMapKeyRef:
+                name: jenkins-x-docker-registry
+                key: kaniko.flags
+                optional: true
           script: |
-            #!/usr/bin/env sh
-            jx gitops variables
+            #!/bin/sh
+            set -eu
+            : "${DOCKER_REGISTRY:=${JX_DOCKER_REGISTRY:-}}"
+            : "${DOCKER_REGISTRY_ORG:=${JX_DOCKER_REGISTRY_ORG:-}}"
+            : "${KANIKO_FLAGS:=${JX_KANIKO_FLAGS:-}}"
+            spvariables
         - image: golang:1.27.4-alpine
           name: build-make-build
           # `go build` of a real module (type-check + codegen) exceeds the inherited
@@ -56,6 +115,8 @@ spec:
             value: auto
           script: |
             #!/bin/sh
+            set +e
+            (
             set -e
             apk add --no-cache git make curl bash
             # Populate module cache. If the repo has private deps via
@@ -70,6 +131,72 @@ spec:
             # BUILD_TARGET lets monorepos point at a non-default entrypoint.
             # Default matches the golden-standard layout (cmd/server/main.go).
             go build -trimpath -ldflags="-s -w" -o bin/server "${BUILD_TARGET:-./cmd/server}"
+            ) > /workspace/.go-build.log 2>&1
+            rc=$?
+            set -e
+            tail -n 120 /workspace/.go-build.log
+            printf '%s\n' "$rc" > /workspace/.go-build.rc
+            [ "$rc" -eq 0 ] || exit "$rc"
+          onError: continue
+        - image: ghcr.io/mikelear/leartech-checkers:0.55.3
+          name: report
+          resources: {}
+          env:
+          - name: CLUSTER_ID
+            valueFrom:
+              configMapKeyRef:
+                name: jx-cluster-config
+                key: CLUSTER_ID
+                optional: true
+          - name: GIT_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: tekton-git
+                key: password
+                optional: true
+          - name: FORGE_API_URL
+            value: http://leartech-ship-proven-umbrella-leartech-forge-api.ship-proven.svc:8080
+          - name: LEARTECH_AUTH_SERVER_URL
+            value: https://hydra-sp-infra.jx.leartech.com
+          - name: LEARTECH_AUTH_CLIENT_ID
+            valueFrom:
+              secretKeyRef:
+                name: catalog-prpost-oauth
+                key: CLIENT_ID
+                optional: true
+          - name: LEARTECH_AUTH_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: catalog-prpost-oauth
+                key: CLIENT_SECRET
+                optional: true
+          script: |
+            #!/bin/bash
+            set -uo pipefail
+            rc=0
+            [ -f /workspace/.go-build.rc ] && rc=$(cat /workspace/.go-build.rc)
+            if [ "$rc" -eq 0 ]; then
+              echo "==> build passed; nothing to report"
+              exit 0
+            fi
+            gate="go build"
+            grep -q "==> go mod download" /workspace/.go-build.log 2>/dev/null || true
+            grep -qE "^go: (downloading|.*error)" /workspace/.go-build.log && \
+              ! grep -qE "\.[a-z]+\.go:[0-9]+" /workspace/.go-build.log && gate="go mod download"
+            {
+              printf '### :x: Build: **FAIL** `[%s]`\n\n' "${CLUSTER_ID:-}"
+              printf 'Failed at `%s` (exit %s).\n\n' "$gate" "$rc"
+              printf '```\n'
+              grep -E "\.go:[0-9]+(:[0-9]+)?:|^# |cannot find|undefined:|declared and not used|no required module" \
+                /workspace/.go-build.log | head -n 25 || true
+              printf '%s\n' '---'
+              tail -n 25 /workspace/.go-build.log
+              printf '```\n'
+            } > /tmp/body.md
+            prpost -tool build -check pr -outcome failure -cluster "${CLUSTER_ID:-}" \
+              -summary "$gate exited $rc" -body-file /tmp/body.md \
+              || echo "==> WARNING: comment not delivered; the check still fails"
+            exit "$rc"
         - image: gcr.io/kaniko-project/executor:v1.24.0-debug
           name: build-container-build
           resources:
@@ -78,6 +205,13 @@ spec:
               memory: 2Gi
           script: |
             #!/busybox/sh
+            # The go build leaves its exit code in .go-build.rc: a non-zero one
+            # means report already posted why and there is no binary to package.
+            go_build_rc=$(cat /workspace/.go-build.rc 2>/dev/null || echo 0)
+            if [ "$go_build_rc" != "0" ]; then
+              echo '==> go build failed - not building an image'
+              exit 0
+            fi
             source .jx/variables.sh
             cp /tekton/creds/.docker/config.json /kaniko/.docker/config.json
             # Layer cache — see release.yaml for rationale. Same cache repo
@@ -118,16 +252,44 @@ spec:
           name: ""
           resources: {}
 
-        - image: ghcr.io/jenkins-x/jx-boot:3.17.126
-          name: promote-jx-preview
+        - image: ghcr.io/mikelear/leartech-checkers:0.55.3
+          name: preview
           resources: {}
+          env:
+          - name: DOMAIN
+            valueFrom:
+              configMapKeyRef:
+                name: jx-cluster-config
+                key: DOMAIN
+                optional: true
+          - name: DOCKER_REGISTRY
+            valueFrom:
+              configMapKeyRef:
+                name: jx-cluster-config
+                key: DOCKER_REGISTRY
+                optional: true
+          - name: DOCKER_REGISTRY_ORG
+            valueFrom:
+              configMapKeyRef:
+                name: jx-cluster-config
+                key: DOCKER_REGISTRY_ORG
+                optional: true
+          - name: JX_CHART_REPOSITORY
+            valueFrom:
+              configMapKeyRef:
+                name: jx-cluster-config
+                key: JX_CHART_REPOSITORY
+                optional: true
           script: |
             #!/usr/bin/env sh
             set -e
+            go_build_rc=$(cat /workspace/.go-build.rc 2>/dev/null || echo 0)
+            if [ "$go_build_rc" != "0" ]; then
+              echo '==> go build failed - not promoting a preview'
+              exit 0
+            fi
             source .jx/variables.sh
-            # DOCKER_REGISTRY_ORG is read from .jx/variables.sh directly.
-            # jx-preview v0.7.3+ dropped the --docker-register-org flag.
-            jx preview create
+            sppreview create -dir /workspace/source
   podTemplate:
     tolerations:
     - key: sku

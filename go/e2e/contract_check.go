@@ -79,25 +79,6 @@ func allFindings(repoDir, lane string) []string {
 	}
 
 	if c != nil {
-		for _, seed := range c.Seeds {
-			p := filepath.Join(repoDir, seed)
-			info, err := os.Stat(p)
-			if err != nil {
-				add("%s: seed %q does not exist.", ContractFile, seed)
-				continue
-			}
-			if info.Mode()&0o111 == 0 {
-				add("%s: seed %q is not executable.", ContractFile, seed)
-			}
-			if SeedNameLooksLikeACheck(seed) {
-				add("%s: seed %q looks like a CHECK, not setup. The UI lane runs its seeds "+
-					"before, and again before Playwright, with failures swallowed — on "+
-					"leartech-auth-service that meant the functional suite ran twice and "+
-					"reported its failures as 'continuing'. Name a seed for what it sets up "+
-					"(register/seed/setup/reset/fixture/bootstrap) or move it back into the pack.",
-					ContractFile, seed)
-			}
-		}
 		for _, p := range c.Probes {
 			for _, host := range probeHosts(p.URL) {
 				if hostAppearsInCharts(repoDir, host) {
@@ -109,6 +90,217 @@ func allFindings(repoDir, lane string) []string {
 					"If the host is created at runtime, template it (${NAMESPACE}) so this "+
 					"check can see that.", ContractFile, p.URL, host)
 			}
+		}
+	}
+
+	// ── setup: the menu, and the one legal exception ──────────────────────
+	//
+	// Every rule here exists because a repo wrote its own setup and it cost someone:
+	// a sibling suite flipped a shared staging fixture's role and could not restore it
+	// (the header of leartech-auth-service's 00-reset-staging-fixtures.sh records it),
+	// and a borrow-staging's-issuer preview could not test a single negative case.
+	if c != nil {
+		declared := map[string]bool{}
+		for _, s := range c.Setup {
+			if s.Verb == VerbProbe || s.Verb == VerbHydraClient {
+				continue
+			}
+			declared[string(s.Verb)] = true
+		}
+		bespoke := map[string]bool{}
+		for _, b := range c.Bespoke {
+			bespoke[normaliseScript(repoDir, b.Script)] = true
+		}
+
+		// A setup-looking script in the pack that is neither a menu verb's work nor a
+		// declared exception is the mix-and-match case: it runs, nobody reviewed it as
+		// setup, and against staging it can corrupt shared state.
+		for _, script := range scripts {
+			if !looksLikeSetup(script) {
+				continue
+			}
+			rel := normaliseScript(repoDir, script)
+			if bespoke[rel] {
+				continue
+			}
+			add("%s sets state up, and setup is a menu the catalog provides rather than a "+
+				"script each repo writes. Declare what it does under preview.setup with a verb "+
+				"— hydra-client (register an OAuth client and read it back), auth-user (create "+
+				"or assert a fixture user's role), audience, scope, hydra-secret, probe — so "+
+				"there is one reviewed implementation, it is idempotent, and it is safe against "+
+				"the SHARED staging environment the Observer runs the same pack on. If the "+
+				"procedure genuinely is not a verb, declare this file under preview.bespoke "+
+				"with a reason; that keeps it in a preview and puts the exception in review. "+
+				"Run `e2e setup -h` for the menu.", rel)
+		}
+
+		// A bespoke file that does not exist is an exception to nothing.
+		for _, b := range c.Bespoke {
+			p := filepath.Join(repoDir, b.Script)
+			if _, err := os.Stat(p); err != nil {
+				add("%s: bespoke script %q does not exist.", ContractFile, b.Script)
+			}
+		}
+	}
+
+	// ── every request in the pack must be bounded ─────────────────────────
+	//
+	// A curl with no `-m`/`--max-time` has no upper bound: against a preview answering
+	// slowly, or a Service with no endpoints, it waits until the kernel gives up — and the
+	// runner cannot tell a hang from a slow suite, so the run ends on the PIPELINE timeout
+	// with nothing in the log. leartech-auth-service's 30-minute PipelineRun timed out
+	// exactly this way having executed no assertions, because many of its curls were
+	// unbounded.
+	for _, script := range scripts {
+		body, err := os.ReadFile(script) // #nosec G304 -- path came from the pack read
+		if err != nil {
+			continue
+		}
+		lines := strings.Split(string(body), "\n")
+		reported := false
+		for i, line := range lines {
+			if reported || !startsCommand(strings.TrimSpace(line), "curl") ||
+				strings.HasPrefix(strings.TrimSpace(line), "#") {
+				continue
+			}
+			// Flags may sit on continuation lines, so read the whole invocation.
+			window := line
+			for j := i + 1; j < len(lines) && j <= i+4; j++ {
+				window += " " + lines[j]
+				if !strings.HasSuffix(strings.TrimSpace(lines[j-1]), "\\") {
+					break
+				}
+			}
+			if boundedRe.MatchString(window) {
+				continue
+			}
+			add("%s:%d has a curl with no timeout. It has no upper bound: against a slow "+
+				"preview, or a Service with no endpoints, it waits until the kernel gives up, "+
+				"and the run then dies on the pipeline timeout with nothing in the log to say "+
+				"which check hung. Add -m 20 (or --max-time) to the invocation.",
+				rel(repoDir, script), i+1)
+			reported = true
+		}
+	}
+
+	// ── jq's `//` swallows false, so a boolean assertion can lose its answer ──
+	//
+	// In jq, `//` is the ALTERNATIVE operator: it yields the right-hand side when the left
+	// is FALSE as well as null. So
+	//
+	//	active_after=$(... | jq -r '.active // ""')
+	//	expect "deactivated user active=false" "false" "$active_after"
+	//
+	// prints the empty string for a genuinely deactivated user, and the assertion reports
+	// "active=false -> got , want false" as an application finding. A deactivation check
+	// that cannot see `false` is worse than no check: it is green for the user it exists to
+	// catch.
+	//
+	// Deliberately narrow: it follows the VARIABLE from a `// ""` assignment to a line that
+	// compares it against true/false. `// ""` on a string field is fine, and flagging it
+	// would repeat the false-positive this check has already made once.
+	for _, script := range scripts {
+		body, err := os.ReadFile(script) // #nosec G304 -- path came from the pack read
+		if err != nil {
+			continue
+		}
+		lines := strings.Split(string(body), "\n")
+		reported := false
+		for i, line := range lines {
+			if reported || strings.HasPrefix(strings.TrimSpace(line), "#") {
+				continue
+			}
+			m := jqAltAssignRe.FindStringSubmatch(line)
+			if m == nil {
+				continue
+			}
+			v := m[1]
+			for j, other := range lines {
+				if !strings.Contains(other, "$"+v) || !boolLiteralRe.MatchString(other) {
+					continue
+				}
+				add("%s:%d puts jq's `// \"\"` into $%s, and line %d compares it against "+
+					"true/false. In jq `//` is the alternative operator, so it yields the "+
+					"right-hand side when the left is FALSE as well as null — a genuine "+
+					"`false` becomes the empty string and the assertion reports a missing "+
+					"value, about correct code. Use `if has(\"field\") then (.field | "+
+					"tostring) else \"\" end`.",
+					rel(repoDir, script), i+1, v, j+1)
+				reported = true
+				break
+			}
+		}
+	}
+
+	// ── the pack must not depend on a language the runtime does not carry ──
+	//
+	// 47 pack scripts across 18 repos called python3 to read a JSON field. That worked
+	// while the end2end steps installed python3, and stopped the day the phases moved to
+	// the catalog's alpine runtime — which is the runtime they SHOULD use, because it is
+	// the one with the pinned tools. The failure is a "command not found" inside one
+	// assertion, so the check reports the thing it could not read as the thing it
+	// disproved: console-api#24 showed "auth-refusals FAIL" for a python3 that was not
+	// there.
+	//
+	// jq is in that image, and so is authtoken (the catalog's own Go JWT/JSON reader), so
+	// there is no procedure here that needs an interpreter the estate does not ship.
+	for _, script := range scripts {
+		body, err := os.ReadFile(script) // #nosec G304 -- path came from the pack read
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(body), "\n") {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, "#") || !strings.Contains(trimmed, "python3") {
+				continue
+			}
+			add("%s calls python3. The pack runs in the catalog's runtime image, which "+
+				"carries jq and authtoken and no interpreter — so this line fails with "+
+				"'command not found' and the check reports whatever it was about to assert "+
+				"as disproved (leartech-console-api#24 read a missing python3 as 'auth "+
+				"refusals broken'). For a JSON field: `... | jq -r .field`. For a token: "+
+				"`authtoken field access_token`, `authtoken claim scp`, `authtoken payload`.",
+				rel(repoDir, script))
+			break
+		}
+	}
+
+	// ── the audience probe must be declared, not assumed ──────────────────
+	//
+	// The cross-service audience property is "401 with a token minted for someone else,
+	// 200 with its own" — so it needs ONE route per service, and it needs to be the same
+	// kind of route everywhere for the comparison to mean anything. 27 pack scripts in 17
+	// repos hardcode /api/v1/example, which a service is free not to expose. When it does
+	// not, the control assertion ("this service accepts its OWN token") gets a 404 and
+	// reports "CROSS-SERVICE AUDIENCE BINDING BROKEN" — a security finding, about correct
+	// code. That is the failure mode this standard exists to remove, so the route is
+	// declared once in preview.yaml and the pack reads $AUTH_PROBE.
+	if c != nil {
+		declared := c.AuthProbe
+		for _, script := range scripts {
+			body, err := os.ReadFile(script) // #nosec G304
+			if err != nil {
+				continue
+			}
+			text := string(body)
+			if !strings.Contains(text, "/api/v1/example") {
+				continue
+			}
+			if declared != "" && strings.Contains(text, "AUTH_PROBE") {
+				continue // already reads the declaration
+			}
+			add("%s hardcodes the audience probe route /api/v1/example. A service does not "+
+				"have to expose that route, and when it does not the control assertion gets "+
+				"a 404 and the check reports 'cross-service audience binding broken' about "+
+				"correct code. Declare the route the service DOES gate in preview.yaml as "+
+				"`preview.authProbe`, and read $AUTH_PROBE in the script.", rel(repoDir, script))
+		}
+		if len(scripts) > 0 && declared == "" && anyHardcodesProbe(scripts) {
+			// one finding for the declaration, and the per-file ones above say where.
+			add("%s: preview.authProbe is not declared. The audience checks need one route "+
+				"that is behind authentication, so that 'refuses a foreign token' can be "+
+				"told apart from 'refuses everything'. Any authenticated GET will do — it "+
+				"does not have to be a business route.", ContractFile)
 		}
 	}
 
@@ -124,15 +316,33 @@ func runContract(args []string) int {
 	fs := flag.NewFlagSet("e2e contract", flag.ContinueOnError)
 	dir := fs.String("dir", ".", "repository root")
 	lane := fs.String("check-name", "web", "which lane: web or ui")
+	strict := fs.Bool("strict", false, "fail even when the repo has not adopted the standard")
 	if err := fs.Parse(args); err != nil {
 		return 64
 	}
+	adopted := adoptedStandard(*dir)
 	findings := allFindings(*dir, *lane)
 	sort.Strings(findings)
 	if len(findings) == 0 {
 		fmt.Printf("==> e2e contract: ok (%d pack script(s))\n", len(packScripts(*dir)))
 		return 0
 	}
+
+	// MIGRATION RULE. A repo that has not written end2end/preview.yaml has not adopted
+	// the standard, and reddening it would redden 31 repos for a file that did not exist
+	// last week. It is reported so the work is visible, and it fails the moment the repo
+	// adopts — which is the honest boundary: the standard binds the repos that accepted
+	// it, and adoption is one file.
+	if !adopted && !*strict {
+		fmt.Printf("==> e2e contract: %d finding(s) — NOT YET CONFORMANT (reported, not failed)\n\n", len(findings))
+		for _, f := range findings {
+			fmt.Printf("  - %s\n\n", f)
+		}
+		fmt.Printf("This repo has not adopted the standard yet (no %s). Adding that file\n", ContractFile)
+		fmt.Println("makes these findings fail the gate, which is what `-strict` does today.")
+		return 0
+	}
+
 	fmt.Printf("==> e2e contract: %d finding(s)\n\n", len(findings))
 	for _, f := range findings {
 		fmt.Printf("  - %s\n\n", f)
@@ -141,6 +351,13 @@ func runContract(args []string) int {
 	fmt.Println("that gets its declaration wrong learns here in seconds, not from an")
 	fmt.Println("end2end run that waited ten minutes and then said 'never returned 200'.")
 	return 1
+}
+
+// adoptedStandard reports whether a repo has taken the standard on. It is the presence
+// of the declaration and nothing else, so the boundary is one file a reviewer can see.
+func adoptedStandard(repoDir string) bool {
+	_, err := os.Stat(filepath.Join(repoDir, ContractFile))
+	return err == nil
 }
 
 func runExplain(args []string) int {
@@ -174,14 +391,118 @@ func rel(root, path string) string {
 	return path
 }
 
-// packScripts returns the 0X-*.sh files the runner would execute, in order.
-func packScripts(repoDir string) []string {
-	matches, _ := filepath.Glob(filepath.Join(repoDir, "end2end", "[0-9][0-9]-*.sh"))
-	sort.Strings(matches)
-	return matches
+// setupNames are the words a file name uses when it is setup rather than a check.
+// Deliberately the same list SeedNameLooksLikeACheck uses, inverted, so the two agree
+// about one file name.
+// disagree about what a setup step is.
+var setupNames = []string{"seed", "setup", "reset", "register", "fixture", "bootstrap", "provision"}
+
+// anyHardcodesProbe reports whether any pack script names the shared probe path, so the
+// declaration finding is reported once rather than per file.
+func anyHardcodesProbe(scripts []string) bool {
+	for _, s := range scripts {
+		if b, err := os.ReadFile(s); err == nil && strings.Contains(string(b), "/api/v1/example") {
+			return true
+		}
+	}
+	return false
 }
 
+// startsCommand reports whether a line RUNS the given binary, as opposed to mentioning it.
+//
+// A shell command starts at the beginning of a line, or after an operator or an assignment:
+// `x=$(curl …`, `if curl …`, `a && curl …`. `echo "curl failed"` does not — and a rule that
+// flags prose about a command is one people learn to route around.
+func startsCommand(line, binary string) bool {
+	if strings.HasPrefix(line, binary+" ") {
+		return true
+	}
+	for _, prefix := range []string{"$(", "(", "|", "&&", "||", ";", "if ", "then ", "else ", "do ", "! "} {
+		if strings.Contains(line, prefix+binary+" ") {
+			return true
+		}
+	}
+	// An env prefix or an assignment whose value is the command: `X=1 curl …`, `t=$(curl …`.
+	if i := strings.Index(line, "="); i > 0 && strings.HasPrefix(line[i+1:], binary+" ") {
+		return true
+	}
+	return false
+}
+
+// looksLikeSetup reports whether a pack script's name says it sets state up. It is a
+// name test on purpose: a check that mutates would need reading the script, and a rule
+// that guesses would be worse than one that asks the repo to declare.
+func looksLikeSetup(path string) bool {
+	base := strings.ToLower(filepath.Base(path))
+	for _, marker := range setupNames {
+		if strings.Contains(base, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+// normaliseScript makes a declared path and a walked path comparable regardless of
+// "./" prefixes or a repo root.
+func normaliseScript(repoDir, path string) string {
+	p := filepath.Clean(path)
+	root := filepath.Clean(repoDir)
+	// A path walked from the repo root carries it as a prefix; a declared one does not.
+	// Comparing the two without this is how a correctly-declared exception still reads
+	// as undeclared.
+	if rel, err := filepath.Rel(root, p); err == nil && !strings.HasPrefix(rel, "..") {
+		return rel
+	}
+	if rel, err := filepath.Rel(root, filepath.Join(root, p)); err == nil {
+		return rel
+	}
+	return strings.TrimPrefix(p, "./")
+}
+
+// packScripts returns the 0X-*.sh files the runner would execute, in order.
+func packScripts(repoDir string) []string {
+	dir := filepath.Join(repoDir, "end2end")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	for _, e := range entries {
+		name := e.Name()
+		// NN-name.sh, by hand rather than by glob: filepath.Glob applies a bracket
+		// expression to the whole path, so a repoDir containing a bracket or a leading
+		// absolute path could silently match nothing — and a checker that reports "no
+		// pack scripts" about a repo with 22 of them is worse than one that reports
+		// nothing.
+		if e.IsDir() || len(name) < 4 || !strings.HasSuffix(name, ".sh") {
+			continue
+		}
+		if !isDigit(name[0]) || !isDigit(name[1]) || name[2] != '-' {
+			continue
+		}
+		out = append(out, filepath.Join(dir, name))
+	}
+	sort.Strings(out)
+	return out
+}
+
+func isDigit(b byte) bool { return b >= '0' && b <= '9' }
+
 var (
+	// jqAlternativeRe finds the alternative operator applied to a literal empty string,
+	// which is where a boolean gets swallowed.
+	jqAlternativeRe = regexp.MustCompile(`//\s*""`)
+	// boolLiteralRe finds a comparison against a boolean spelled as text.
+	// boolLiteralRe finds a comparison against true/false written as text — a shell test
+	// (`[ "$x" = "false" ]`), a jq comparison, or a helper's expected value.
+	// boolLiteralRe finds a comparison against true/false written as text: a shell test
+	// (`[ "$x" = "false" ]`), a helper argument (`expect "label" "false" "$v"`), or jq ==.
+	boolLiteralRe = regexp.MustCompile(`=+\s*"?(true|false)"?` + `|` + `"(true|false)"`)
+	// jqAltAssignRe captures the variable assigned from a jq filter using `// ""`.
+	jqAltAssignRe = regexp.MustCompile(`^\s*(?:local\s+)?([A-Za-z_][A-Za-z0-9_]*)=\$\(.*jq.*//\s*""`)
+	// boundedRe matches the flags giving curl an upper bound, including the
+	// connect-timeout variants: any of them means the call cannot wait forever.
+	boundedRe   = regexp.MustCompile(`-m[ =]?[0-9]|--max-time|--connect-timeout|-y[ =]?[0-9]`)
 	curlURLCall = regexp.MustCompile(`https?://([A-Za-z0-9_.-]+\.[A-Za-z0-9_.-]+)`)
 	// A URL that is built from a variable is the thing we want; only a literal
 	// host in the script's own text is a finding.

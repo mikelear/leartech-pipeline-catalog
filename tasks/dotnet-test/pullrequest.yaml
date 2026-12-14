@@ -38,7 +38,7 @@ spec:
         # raw.githubusercontent inside the step that used them, which made what ran a
         # different artefact from what merged for up to five minutes (that CDN serves
         # cache-control: max-age=300) and needed a Go toolchain in every image.
-        - image: ghcr.io/mikelear/leartech-checkers:0.15.1
+        - image: ghcr.io/mikelear/leartech-checkers:0.29.1
           name: provide-catalog-tools
           resources: {}
           script: |
@@ -180,7 +180,8 @@ spec:
 
               # One Go poster (go/prpost) via leartech-forge-api: sticky key adopts the
               # old marker and the body gains the machine-readable leartech-report block.
-              /workspace/bin/prpost -tool coverage -check test -cluster "$CLUSTER_TAG" -outcome "$( [ "$STATUS" = "fail" ] && echo failure || echo success )" -summary "Coverage: ${TOTAL}% — ${STATUS}" -body-file /dev/stdin <<<"$BODY")
+              /workspace/bin/prpost -tool coverage -check test -cluster "$CLUSTER_TAG" -outcome "$( [ "$STATUS" = "fail" ] && echo failure || echo success )" -summary "Coverage: ${TOTAL}% — ${STATUS}" -body-file /dev/stdin <<<"$BODY"
+            fi
             if [ "$STATUS" = "fail" ]; then
               echo "FAIL: coverage ${TOTAL}% is below threshold ${THRESHOLD}%"
               exit 1

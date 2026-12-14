@@ -124,7 +124,7 @@ spec:
         # raw.githubusercontent inside the step that used them, which made what ran a
         # different artefact from what merged for up to five minutes (that CDN serves
         # cache-control: max-age=300) and needed a Go toolchain in every image.
-        - image: ghcr.io/mikelear/leartech-checkers:0.15.1
+        - image: ghcr.io/mikelear/leartech-checkers:0.29.1
           name: provide-catalog-tools
           resources: {}
           script: |
@@ -132,7 +132,7 @@ spec:
             set -eu
             mkdir -p /workspace/bin
             for f in /usr/local/bin/prpost /usr/local/share/leartech-go.mk; do
-              test -f "$f" || { echo "FAIL: $f missing from ghcr.io/mikelear/leartech-checkers:0.14.0" >&2; exit 1; }
+              test -f "$f" || { echo "FAIL: $f missing from ghcr.io/mikelear/leartech-checkers:0.24.2" >&2; exit 1; }
             done
             cp /usr/local/bin/prpost /workspace/bin/prpost
             cp /usr/local/share/leartech-go.mk /workspace/bin/leartech-go.mk
@@ -192,6 +192,8 @@ spec:
             //	authtoken claim scp            # from a JWT
             //	authtoken payload              # a JWT's whole payload, as JSON
             //	authtoken forge                # claims JSON in, an unverifiable JWT out
+            //	authtoken splice <jwt> <file>  # payload replaced, header AND signature kept
+            //	authtoken unsigned <jwt> <alg> # header's alg set, signature dropped
             //	authtoken count                # how many entries a JSON array has
             //	authtoken pick users email=x id  # one object's field, found by another
             //	authtoken urldecode            # form-encoded text in, plain text out
@@ -218,6 +220,7 @@ spec:
             func main() {
             	if len(os.Args) < 2 || len(os.Args) > 5 {
             		fmt.Fprintln(os.Stderr, "usage: authtoken field <name> | claim <name> | payload | forge | "+
+            			"splice <jwt> <claims.json> | unsigned <jwt> <alg> | "+
             			"count | pick <array> <key>=<value> <field> | urldecode  (reads stdin)")
             		os.Exit(2)
             	}
@@ -237,6 +240,10 @@ spec:
             		out, err = payload(in)
             	case "forge":
             		out, err = forge(in)
+            	case "splice":
+            		out, err = splice(arg(2), arg(3))
+            	case "unsigned":
+            		out, err = unsigned(arg(2), arg(3))
             	case "count":
             		out, err = count(in)
             	case "pick":
@@ -367,6 +374,79 @@ spec:
             	return signing + "." + enc.EncodeToString(mac.Sum(nil)), nil
             }
 
+            // splice returns the token with its payload REPLACED and its original header and
+            // signature untouched.
+            //
+            // This is the one fixture that separates "refuses because the signature does not match"
+            // from "reads the claims without verifying anything". A suite that edits a payload and
+            // keeps the signature must get 401: 200 means the claims were trusted as parsed, and every
+            // scope and audience assertion above it is decorative. Re-minting with `forge` cannot show
+            // that, because its signature was never valid either — the refusal could be about the key
+            // rather than about verification.
+            func splice(tokenPath, claimsPath string) (string, error) {
+            	token, err := os.ReadFile(tokenPath) // #nosec G304 -- fixture path from the caller
+            	if err != nil {
+            		return "", fmt.Errorf("reading the token: %w", err)
+            	}
+            	claims, err := os.ReadFile(claimsPath) // #nosec G304
+            	if err != nil {
+            		return "", fmt.Errorf("reading the claims: %w", err)
+            	}
+            	var obj map[string]any
+            	if err := json.Unmarshal(claims, &obj); err != nil {
+            		return "", fmt.Errorf("claims are not a JSON object: %w", err)
+            	}
+            	if len(obj) == 0 {
+            		return "", fmt.Errorf("claims are empty; an emptied payload would be refused " +
+            			"for having no claims rather than for the edit")
+            	}
+            	parts := strings.Split(strings.TrimSpace(string(token)), ".")
+            	if len(parts) != 3 {
+            		return "", fmt.Errorf("not a JWT: %d segment(s)", len(parts))
+            	}
+            	body, err := json.Marshal(obj)
+            	if err != nil {
+            		return "", err
+            	}
+            	// RawURLEncoding: JWT segments are base64url without padding.
+            	return parts[0] + "." + base64.RawURLEncoding.EncodeToString(body) + "." + parts[2], nil
+            }
+
+            // unsigned returns the token with its header's alg set and its signature REMOVED — the
+            // alg:none fixture.
+            //
+            // A verifier that accepts it has taken the algorithm from the attacker's header, which is
+            // the classic JWT confusion bug: the token says "no signature required" and the server
+            // agrees. 401 is the only acceptable answer.
+            func unsigned(tokenPath, alg string) (string, error) {
+            	token, err := os.ReadFile(tokenPath) // #nosec G304
+            	if err != nil {
+            		return "", fmt.Errorf("reading the token: %w", err)
+            	}
+            	parts := strings.Split(strings.TrimSpace(string(token)), ".")
+            	if len(parts) != 3 {
+            		return "", fmt.Errorf("not a JWT: %d segment(s)", len(parts))
+            	}
+            	raw, err := base64.RawURLEncoding.DecodeString(parts[0])
+            	if err != nil {
+            		return "", fmt.Errorf("header is not base64url: %w", err)
+            	}
+            	var hdr map[string]any
+            	if err := json.Unmarshal(raw, &hdr); err != nil {
+            		return "", fmt.Errorf("header is not JSON: %w", err)
+            	}
+            	if alg == "" {
+            		alg = "none"
+            	}
+            	hdr["alg"] = alg
+            	out, err := json.Marshal(hdr)
+            	if err != nil {
+            		return "", err
+            	}
+            	// A trailing dot with nothing after it IS the signature-less form.
+            	return base64.RawURLEncoding.EncodeToString(out) + "." + parts[1] + ".", nil
+            }
+
             // decodePayload returns the raw bytes of a JWT's payload segment, so claim
             // and payload cannot disagree about what a token says.
             func decodePayload(in []byte) ([]byte, error) {
@@ -495,7 +575,7 @@ spec:
         #
         # Runs BEFORE the pack: this reads two files, and there is no reason to
         # spend a preview deploy and a 30-minute timeout discovering it after.
-        - image: ghcr.io/mikelear/leartech-checkers:0.15.1
+        - image: ghcr.io/mikelear/leartech-checkers:0.29.1
           name: e2e-skip-contract
           resources: {}
           script: |
@@ -505,7 +585,7 @@ spec:
         # The pack runner, from the pinned checkers image: one step copies the
         # binary into the shared workspace so the debian step (which owns the
         # consumer-script contract) runs it without a Go toolchain.
-        - image: ghcr.io/mikelear/leartech-checkers:0.15.1
+        - image: ghcr.io/mikelear/leartech-checkers:0.29.1
           name: provide-e2erun
           resources: {}
           workingDir: /workspace/source
@@ -514,7 +594,7 @@ spec:
             set -eu
             mkdir -p /workspace/bin
             if [ ! -x /usr/local/bin/e2erun ]; then
-              echo "FAIL: /usr/local/bin/e2erun missing from ghcr.io/mikelear/leartech-checkers:0.11.35" >&2
+              echo "FAIL: /usr/local/bin/e2erun missing from ghcr.io/mikelear/leartech-checkers:0.24.2" >&2
               echo "      bump the pin to a release that carries it (release-checkers asserts 11 binaries)" >&2
               exit 1
             fi
@@ -522,7 +602,21 @@ spec:
             test -x /workspace/bin/e2erun
             echo "==> provided /workspace/bin/e2erun"
 
-        - image: debian:12-slim
+        # The declaration check, before anything that needs a cluster. A repo that
+        # adopted the standard (end2end/preview.yaml exists) fails here on a declaration
+        # mistake — in seconds, with the fix named — instead of ten minutes into a wait
+        # that then says "never returned 200". A repo that has not adopted it is told so
+        # and passes, so the standard arrives without reddening 31 repos at once.
+        - image: ghcr.io/mikelear/leartech-checkers:0.29.1
+          name: end2end-declare
+          resources: {}
+          workingDir: /workspace/source
+          script: |
+            #!/bin/sh
+            set -eu
+            e2e contract -dir . -check-name web
+
+        - image: ghcr.io/mikelear/leartech-checkers:0.29.1
           name: end2end-env
           resources: {}
           env:
@@ -542,12 +636,23 @@ spec:
             export PATH="/workspace/bin:$PATH"
             [ -f .jx/variables.sh ] && source .jx/variables.sh
 
-            # Tools the contract guarantees to consumer scripts.
-            apt-get update -qq && apt-get install -y -qq --no-install-recommends \
-              ca-certificates curl jq bash python3 python3-pip openssl >/dev/null
-            # kubectl for scripts that need cluster-internal access (e.g. Hydra admin, Mongo seed)
-            curl -fsSL "https://dl.k8s.io/release/$(curl -fsSL https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" -o /usr/local/bin/kubectl
-            chmod +x /usr/local/bin/kubectl
+            # Tools the consumer-script contract guarantees. They come from the image,
+            # NOT from an install here: a Tekton task's steps are separate containers
+            # sharing only /workspace, so anything installed in this step is missing from
+            # the next four. That is how the wait phase came to run with no curl and no
+            # kubectl and report a healthy preview as broken.
+            #
+            # Asserted rather than assumed, because the failure mode is silence: a script
+            # that cannot find curl says "command not found" three steps later, inside a
+            # message about something else.
+            for tool in curl kubectl jq bash; do
+              command -v "$tool" >/dev/null || {
+                echo "FAIL: $tool missing from the checkers image. Every end2end phase runs" >&2
+                echo "      in that image precisely so a tool is where the step needs it." >&2
+                exit 1
+              }
+            done
+            echo "==> step tools present: $(command -v curl kubectl jq bash | tr '\n' ' ')"
 
             source .jx/variables.sh
 
@@ -640,6 +745,25 @@ spec:
                 -body-file /dev/stdin <<<"$body"
             }
 
+            # post_report <summary> [failures-file] [outcome] — render in Go, post via post_sticky.
+            # /tmp/e2end-tests.json and /tmp/e2end-doc.md are read when present; a phase runs in its
+            # own container, so elsewhere they are absent by design.
+            post_report() {
+              local summary="$1" fails="${2:-}" outcome="${3:-failure}" facts
+              facts=$(mktemp)
+              {
+                printf 'counts=%s\n' "$summary"
+                printf 'target=%s\n' "${PREVIEW_URL:-}"
+              } > "$facts"
+              local args=(-tool end2end -check end2end -outcome "$outcome" \
+                          -cluster "${CLUSTER_TAG:-unknown}" -summary "$summary" -facts-file "$facts")
+              if [ -f /tmp/e2end-tests.json ]; then args+=(-tests-file /tmp/e2end-tests.json); fi
+              if [ -f /tmp/e2end-doc.md ]; then args+=(-doc-file /tmp/e2end-doc.md); fi
+              if [ -n "$fails" ]; then args+=(-failures-file "$fails"); fi
+              post_sticky "$(/workspace/bin/prpost "${args[@]}" -render)"
+              rm -f "$facts"
+            }
+
             # A PR comment is a notification, not a verdict. Delivery failure must
             # never decide this check: az/end2end went red on 2026-08-17 because a
             # "not configured" note hit HTTP 503 while the step had nothing to test.
@@ -664,18 +788,31 @@ spec:
 
             ED2E_LIB
 
+
+            # EXPORTED, not merely assigned. Each phase sources these files and then RUNS
+            # the pack as a child process; a plain assignment in a sourced file sets a
+            # shell variable that no child inherits, so the pack saw an empty PREVIEW_URL
+            # and 19 of 21 scripts skipped themselves. One shell used to do all of this,
+            # where the task's own export carried through.
             cat > /workspace/.end2end/env <<EOF
-            PREVIEW_HOST_BASE="$PREVIEW_HOST_BASE"
-            PREVIEW_HOST_PREFIX="$PREVIEW_HOST_PREFIX"
-            PREVIEW_URL="$PREVIEW_URL"
-            PREVIEW_NAMESPACE="$PREVIEW_NAMESPACE"
+            export PREVIEW_HOST_BASE="$PREVIEW_HOST_BASE"
+            export PREVIEW_HOST_PREFIX="$PREVIEW_HOST_PREFIX"
+            export PREVIEW_URL="$PREVIEW_URL"
+            export PREVIEW_NAMESPACE="$PREVIEW_NAMESPACE"
+            # The route the audience checks probe, from the declaration. Exported so a
+            # pack reads $AUTH_PROBE rather than hardcoding one service's path: a 404 on
+            # a hardcoded path inside an audience check reads as "someone's token was
+            # admitted", which is a security finding about correct code.
+            AUTH_PROBE=$(e2e explain -dir . 2>/dev/null | sed -n 's/^authProbe: *//p' | head -1)
+            case "$AUTH_PROBE" in *'('*) AUTH_PROBE="" ;; esac
+            export AUTH_PROBE
             EOF
 
             echo "==> consumer env (written to /workspace/.end2end/env so later steps see it):"
             echo "    PREVIEW_URL=$PREVIEW_URL"
             echo "    PREVIEW_NAMESPACE=$PREVIEW_NAMESPACE"
 
-        - image: debian:12-slim
+        - image: ghcr.io/mikelear/leartech-checkers:0.29.1
           name: end2end-contract
           resources: {}
           env:
@@ -727,11 +864,11 @@ spec:
 
 
             cat > /workspace/.end2end/env.contract <<EOF
-            MARKER="$MARKER"
-            CLUSTER_TAG="$CLUSTER_TAG"
-            HAS_SCRIPT="$HAS_SCRIPT"
-            HAS_OPTOUT="$HAS_OPTOUT"
-            OPTOUT_REASON="$OPTOUT_REASON"
+            export MARKER="$MARKER"
+            export CLUSTER_TAG="$CLUSTER_TAG"
+            export HAS_SCRIPT="$HAS_SCRIPT"
+            export HAS_OPTOUT="$HAS_OPTOUT"
+            export OPTOUT_REASON="$OPTOUT_REASON"
             EOF
 
 
@@ -758,56 +895,30 @@ spec:
             # someone and can be argued with in review.
             if [ "$HAS_SCRIPT" = "0" ] && [ "$HAS_OPTOUT" = "1" ]; then
               echo "==> no end2end/run.sh; end2end/NONE declares: $OPTOUT_REASON"
-              body=$(printf '%s\n' \
-                "$MARKER" \
-                ":fast_forward: **End-to-end: SKIPPED (declared)** \`[$CLUSTER_TAG]\`" \
-                "" \
-                "This repo declares it has no end2end suite, in \`end2end/NONE\`:" \
-                "" \
-                "> $OPTOUT_REASON" \
-                "" \
-                "**Nothing was tested against the preview deploy.** This check is green because the" \
+              printf '%s\n' \
+                "Nothing was tested against the preview deploy. This check is green because the" \
                 "absence is declared, not because anything passed. Delete \`end2end/NONE\` and add an" \
                 "executable \`end2end/run.sh\` to change that." \
-                "" \
-                "Contract: \`tasks/end2end/pullrequest.yaml\` in \`leartech-pipeline-catalog\`." \
-                "" \
-                "_Posted by \`tasks/end2end/pullrequest.yaml\`._")
-              post_sticky "$body"
+                > /tmp/e2end-skip-why
+              post_report "SKIPPED (declared): nothing was tested" /tmp/e2end-skip-why success
               echo "SKIPPED: no end2end suite, declared in end2end/NONE — nothing was tested"
               exit 0
             fi
 
             if [ "$HAS_SCRIPT" = "0" ]; then
               echo "==> no executable end2end/run.sh and no end2end/NONE declaration"
-              body=$(printf '%s\n' \
-                "$MARKER" \
-                ":x: **End-to-end: undeclared** \`[$CLUSTER_TAG]\`" \
-                "" \
-                "This repo has neither an executable \`end2end/run.sh\` nor an \`end2end/NONE\` declaration," \
-                "so nothing ran against the preview deploy and nothing says that was intended." \
-                "" \
-                "Pick one:" \
-                "" \
-                "* add \`end2end/run.sh\` (\`chmod +x\`) — it runs against the live preview, with" \
-                "  \`PREVIEW_URL\` and \`PREVIEW_NAMESPACE\` in the environment;" \
-                "* or add \`end2end/NONE\` containing one line saying why this service has no" \
-                "  end2end suite. That keeps the check green while making the gap visible in the" \
-                "  repo and in this comment, instead of looking like a pass." \
-                "" \
-                "This used to report \`PASS: no end2end configured\`, which made \"no tests\" and" \
-                "\"all tests passed\" the same green tick." \
-                "" \
-                "Contract: \`tasks/end2end/pullrequest.yaml\` in \`leartech-pipeline-catalog\`." \
-                "" \
-                "_Posted by \`tasks/end2end/pullrequest.yaml\`._")
-              post_sticky "$body"
+              printf '%s\n' \
+                "This repo has neither an executable \`end2end/run.sh\` nor an \`end2end/NONE\` declaration, so nothing ran against the preview deploy and nothing says that was intended." \
+                "Pick one: add \`end2end/run.sh\` (\`chmod +x\`) and it runs against the live preview with \`PREVIEW_URL\` and \`PREVIEW_NAMESPACE\` in the environment; or add \`end2end/NONE\` with one line saying why this service has no end2end suite." \
+                "This used to report \`PASS: no end2end configured\`, which made \"no tests\" and \"all tests passed\" the same green tick." \
+                > /tmp/e2end-why
+              post_report "undeclared: no end2end/run.sh and no end2end/NONE" /tmp/e2end-why failure
               echo "FAIL: no end2end/run.sh and no end2end/NONE declaration" >&2
               exit 1
             fi
 
 
-        - image: debian:12-slim
+        - image: ghcr.io/mikelear/leartech-checkers:0.29.1
           name: end2end-await
           resources: {}
           env:
@@ -816,6 +927,26 @@ spec:
                 secretKeyRef:
                   name: tekton-git
                   key: password
+                  optional: true
+            # A wait failure is the most common end2end failure, so its comment is the
+            # most valuable thing this task posts. Without these the step prints
+            # "FORGE_API_URL or PULL_NUMBER unset; skipping PR comment" and the PR shows a
+            # red check with no explanation of why the preview never came up.
+            - name: FORGE_API_URL
+              value: http://leartech-ship-proven-umbrella-leartech-forge-api.ship-proven.svc:8080
+            - name: LEARTECH_AUTH_SERVER_URL
+              value: https://hydra-sp-infra.jx.leartech.com
+            - name: LEARTECH_AUTH_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-prpost-oauth
+                  key: CLIENT_ID
+                  optional: true
+            - name: LEARTECH_AUTH_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-prpost-oauth
+                  key: CLIENT_SECRET
                   optional: true
           volumeMounts:
           - name: gcs-key
@@ -887,22 +1018,11 @@ spec:
                       echo "==> deploy run $SIB: $REASON"
                       break ;;
                     Failed|PipelineRunTimeout|CouldntGetTask|Cancelled|PipelineRunCancelled|StoppedRunFinally|CancelledRunFinally)
-                      body=$(printf '%s\n' \
-                        "$MARKER" \
-                        ":x: **End-to-end: not run (the deploy of this commit did not finish)** \`[$CLUSTER_TAG]\`" \
-                        "" \
-                        "\`pipelinerun/$SIB\` — the \`pr\` run that deploys the preview for" \
-                        "\`${PULL_PULL_SHA:0:8}\` — ended as **$REASON**, so the namespace holds" \
-                        "either nothing or the previous build." \
-                        "" \
-                        "This refuses rather than probing, because a health probe cannot tell a" \
-                        "fresh pod from a stale one — both answer 200. Testing the last build and" \
-                        "reporting it against this commit is worse than not testing: on" \
-                        "\`leartech-artifact-api\` #17 it failed a scope gate that the commit under" \
-                        "test had already fixed." \
-                        "" \
-                        "_Posted by \`tasks/end2end/pullrequest.yaml\`._")
-                      post_sticky "$body"
+                      printf '%s\n' \
+                        "\`pipelinerun/${SIB}\` — the \`pr\` run that deploys the preview for \`${PULL_PULL_SHA:0:8}\` — ended as **${REASON}**, so the namespace holds either nothing or the previous build." \
+                        "This refuses rather than probing, because a health probe cannot tell a fresh pod from a stale one — both answer 200. Testing the last build and reporting it against this commit is worse than not testing: on \`leartech-artifact-api\` #17 it failed a scope gate that the commit under test had already fixed." \
+                        > /tmp/e2end-why
+                      post_report "not run: the deploy of this commit ended as ${REASON}" /tmp/e2end-why failure
                       echo "FAIL: deploy run $SIB ended as $REASON — refusing to test the previous build" >&2
                       exit 1 ;;
                   esac
@@ -1114,15 +1234,11 @@ spec:
                 if [ "$(date +%s)" -ge "$DEADLINE" ]; then
                   echo "==> gate detail at timeout:"
                   curl -sS -m 5 "$GATE_URL" 2>/dev/null || true
-                  body=$(printf '%s\n' \
-                    "$MARKER" \
-                    ":x: **End-to-end: FAIL (preview gate timeout)** \`[$CLUSTER_TAG]\`" \
-                    "" \
+                  printf '%s\n' \
                     "preview-gate never reported ready within $((MAX_WAIT / 60)) min." \
-                    "Gate detail: \`$(curl -sS -m 5 "$GATE_URL" 2>/dev/null || echo 'unreachable')\`" \
-                    "" \
-                    "_Posted by \`tasks/end2end/pullrequest.yaml\`._")
-                  post_sticky "$body"
+                    "Gate detail: $(curl -sS -m 5 "$GATE_URL" 2>/dev/null || echo 'unreachable')" \
+                    > /tmp/e2end-why
+                  post_report "preview gate timeout" /tmp/e2end-why failure
                   echo "FAIL: preview gate timeout"
                   exit 1
                 fi
@@ -1225,17 +1341,11 @@ spec:
                 fi
                 if [ "$STREAK" -lt "$REQUIRED" ]; then
                   if [ "$(date +%s)" -ge "$DEADLINE" ]; then
-                    body=$(printf '%s\n' \
-                      "$MARKER" \
-                      ":x: **End-to-end: FAIL (preview not ready)** \`[$CLUSTER_TAG]\`" \
-                      "" \
+                    printf '%s\n' \
                       "\`$PROBE_BASE$HEALTH_PATH\` never returned 3 consecutive 200s within $((MAX_WAIT / 60)) min." \
-                      "" \
-                      "Candidates tried: \`$HEALTH_CANDIDATES\`. If this service serves a different" \
-                      "path, set \`END2END_HEALTH_PATH\` in its \`.lighthouse/jenkins-x/end2end.yaml\`." \
-                      "" \
-                      "_Posted by \`tasks/end2end/pullrequest.yaml\`._")
-                    post_sticky "$body"
+                      "Candidates tried: \`$HEALTH_CANDIDATES\`. If this service serves a different path, set \`END2END_HEALTH_PATH\` in its \`.lighthouse/jenkins-x/end2end.yaml\`." \
+                      > /tmp/e2end-why
+                    post_report "preview never reached stable ready state" /tmp/e2end-why failure
                     echo "FAIL: preview never reached stable ready state"
                     exit 1
                   fi
@@ -1259,10 +1369,10 @@ spec:
               exit 1
             fi
             cat > /workspace/.end2end/env.await <<EOF
-            PREVIEW_SERVICE_URL="$PREVIEW_SERVICE_URL"
+            export PREVIEW_SERVICE_URL="$PREVIEW_SERVICE_URL"
             EOF
 
-        - image: debian:12-slim
+        - image: ghcr.io/mikelear/leartech-checkers:0.29.1
           name: end2end-run
           resources: {}
           env:
@@ -1285,6 +1395,10 @@ spec:
               [ -f "/workspace/.end2end/$f" ] && . "/workspace/.end2end/$f" || true
             done
             . /workspace/.end2end/lib.sh
+            # The preview vars are SOURCED above (plain assignments); e2erun is a
+            # child process, so export them or the suite sees none and aborts with
+            # "no PREVIEW_SERVICE_URL — nothing to test against".
+            export PREVIEW_SERVICE_URL PREVIEW_URL PREVIEW_NAMESPACE PREVIEW_HOST_BASE PREVIEW_HOST_PREFIX APP_NAME
 
             # A repo that declared end2end/NONE exits green in the contract step; the
             # phases below have nothing to do and exit 0 rather than run the suite.
@@ -1353,10 +1467,10 @@ spec:
 
 
             cat > /workspace/.end2end/env.run <<EOF
-            SCRIPT_EXIT="$SCRIPT_EXIT"
+            export SCRIPT_EXIT="$SCRIPT_EXIT"
             EOF
 
-        - image: debian:12-slim
+        - image: ghcr.io/mikelear/leartech-checkers:0.29.1
           name: end2end-report
           resources: {}
           env:
@@ -1404,30 +1518,37 @@ spec:
             # phases below have nothing to do and exit 0 rather than run the suite.
             # proven-by: end2end-runner/phases_test.sh
             [ "$HAS_SCRIPT" = "1" ] || { echo "==> no end2end suite in this repo (declared); this phase is a no-op"; exit 0; }
+            # Posting goes through post_sticky, not prpost directly: the retry and the
+            # delivery-does-not-decide-the-check behaviour live there.
+            END2END_RENDER() {  # END2END_RENDER <outcome> <summary> [failures-file]
+              local outcome="$1" summary="$2" fails="${3:-}"
+              {
+                printf 'counts=%s\n' "$summary"
+                printf 'target=%s\n' "${PREVIEW_URL:-}"
+              } > /tmp/e2end-facts
+              local args=(-tool end2end -check end2end -outcome "$outcome" \
+                          -cluster "$CLUSTER_TAG" -summary "$summary" -facts-file /tmp/e2end-facts)
+              if [ -f /tmp/e2end-tests.json ]; then args+=(-tests-file /tmp/e2end-tests.json); fi
+              if [ -f /tmp/e2end-doc.md ]; then args+=(-doc-file /tmp/e2end-doc.md); fi
+              if [ -n "$fails" ]; then args+=(-failures-file "$fails"); fi
+              /workspace/bin/prpost "${args[@]}" -render
+            }
+
             if [ ! -f end2end/results.json ]; then
-              body=$(printf '%s\n' \
-                "$MARKER" \
-                ":x: **End-to-end: FAIL (no results.json)** \`[$CLUSTER_TAG]\`" \
-                "" \
-                "\`end2end/run.sh\` exited $SCRIPT_EXIT without writing \`end2end/results.json\`. See the \`end2end-run\` step logs for script output." \
-                "" \
+              printf '%s\n' \
+                "\`end2end/run.sh\` exited ${SCRIPT_EXIT} without writing \`end2end/results.json\`. See the \`end2end-run\` step logs for script output." \
                 "The script must emit \`end2end/results.json\` per the schema in \`tasks/end2end/pullrequest.yaml\` so the sticky PR comment can render." \
-                "" \
-                "_Posted by \`tasks/end2end/pullrequest.yaml\`._")
-              post_sticky "$body"
+                > /tmp/e2end-fails
+              post_sticky "$(END2END_RENDER failure "no results.json (run.sh exited ${SCRIPT_EXIT})" /tmp/e2end-fails)"
               echo "FAIL: no results.json — end2end/run.sh exited $SCRIPT_EXIT; see the end2end-run step logs"
               exit 1
             fi
 
             if ! jq -e . end2end/results.json >/dev/null 2>&1; then
-              body=$(printf '%s\n' \
-                "$MARKER" \
-                ":x: **End-to-end: FAIL (results.json malformed)** \`[$CLUSTER_TAG]\`" \
-                "" \
+              printf '%s\n' \
                 "\`end2end/results.json\` is not valid JSON. See the \`end2end-run\` step logs." \
-                "" \
-                "_Posted by \`tasks/end2end/pullrequest.yaml\`._")
-              post_sticky "$body"
+                > /tmp/e2end-fails
+              post_sticky "$(END2END_RENDER failure "results.json malformed" /tmp/e2end-fails)"
               echo "FAIL: results.json malformed — see the end2end-run step logs"
               exit 1
             fi
@@ -1435,19 +1556,11 @@ spec:
             SUCCESS=$(jq -r '.success' end2end/results.json)
             SUMMARY=$(jq -r '.summary // "(no summary)"' end2end/results.json)
 
-            TEST_ROWS=$(jq -r '.tests[]? |
-              "| `\(.name)` | " +
-              (if .status=="pass" then ":white_check_mark: pass"
-               elif .status=="fail" then ":x: fail"
-               else ":large_blue_circle: \(.status)" end) +
-              " | \(.duration_ms // 0)ms | \(.message // "") |"' end2end/results.json)
-            [ -z "$TEST_ROWS" ] && TEST_ROWS="| — | — | — | (no tests emitted) |"
-
-            if [ "$SUCCESS" = "true" ]; then
-              ICON="white_check_mark"; VERDICT="PASS"
-            else
-              ICON="x"; VERDICT="FAIL"
-            fi
+            # The per-item rows as typed input; the renderer owns the table and flattens cells.
+            jq '[.tests[]? | {name: .name,
+                              status: .status,
+                              duration: (((.duration_ms // 0) | tostring) + "ms"),
+                              message: (.message // "")}]' end2end/results.json > /tmp/e2end-tests.json
 
             # metadata.doc — OPTIONAL markdown the suite emits for humans.
             #
@@ -1461,26 +1574,10 @@ spec:
             # Emitted rather than hand-written so it cannot drift: if the behaviour
             # changes the suite fails, and whatever it prints next describes the new
             # behaviour.
-            DOC=$(jq -r '.metadata.doc // empty' end2end/results.json 2>/dev/null || true)
-            if [ -n "$DOC" ]; then
-              DOC_BLOCK=$(printf '%s\n' "" "<details><summary>What this run measured</summary>" "" "$DOC" "" "</details>")
-            else
-              DOC_BLOCK=""
-            fi
+            jq -r '.metadata.doc // empty' end2end/results.json > /tmp/e2end-doc.md 2>/dev/null || : > /tmp/e2end-doc.md
 
-            body=$(printf '%s\n' \
-              "$MARKER" \
-              ":${ICON}: **End-to-end: ${VERDICT}** \`[$CLUSTER_TAG]\` — ${SUMMARY}" \
-              "" \
-              "Preview: ${PREVIEW_URL}" \
-              "" \
-              "| Test | Status | Duration | Message |" \
-              "|---|---|---|---|" \
-              "${TEST_ROWS}" \
-              "${DOC_BLOCK}" \
-              "" \
-              "_Posted by \`tasks/end2end/pullrequest.yaml\`._")
-            post_sticky "$body"
+            if [ "$SUCCESS" = "true" ]; then OUTCOME=success; else OUTCOME=failure; fi
+            post_sticky "$(END2END_RENDER "$OUTCOME" "$SUMMARY")"
 
             # ── coverage counters, REPORT ONLY ──────────────────────────────
             #

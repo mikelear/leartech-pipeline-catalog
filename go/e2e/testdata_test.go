@@ -34,7 +34,7 @@ func TestGoodFixturesPassTheContractCheck(t *testing.T) {
 				"contract check rejected it:\n%s", d, captureContract(t, d))
 		}
 	}
-	if checked < 4 {
+	if checked < 5 {
 		t.Errorf("only %d passing fixture(s) found; the examples are part of the standard", checked)
 	}
 }
@@ -49,9 +49,16 @@ func TestBrokenFixturesFailForTheirOwnReason(t *testing.T) {
 	}{
 		{"testdata/broken/undeclared-health", "healthPath"},
 		{"testdata/broken/wrong-probe-host", "no chart under preview/"},
-		{"testdata/broken/seed-that-is-a-check", "looks like a CHECK"},
 		{"testdata/broken/hardcoded-host", "pins the host"},
 		{"testdata/broken/typo-env", "END2END_HEALTH_PAHT"},
+		{"testdata/broken/bespoke-setup", "setup is a menu the catalog provides"},
+		{"testdata/broken/bespoke-in-staging", "staging is persistent and shared"},
+		{"testdata/broken/unknown-verb", "not on the catalog's menu"},
+		{"testdata/broken/bespoke-no-reason", "has no `reason`"},
+		{"testdata/broken/pack-calls-python3", "calls python3"},
+		{"testdata/broken/hardcoded-auth-probe", "/api/v1/example"},
+		{"testdata/broken/unbounded-curl", "has a curl with no timeout"},
+		{"testdata/broken/jq-alternative-eats-false", "alternative operator"},
 	}
 	for _, c := range cases {
 		if !isDir(c.dir) {

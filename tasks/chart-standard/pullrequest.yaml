@@ -1,0 +1,233 @@
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  creationTimestamp: null
+  name: chart-standard
+spec:
+  pipelineSpec:
+    tasks:
+    - name: chart-standard
+      resources: {}
+      taskSpec:
+        metadata: {}
+        stepTemplate:
+          env:
+          - name: HOME
+            value: /tekton/home
+          envFrom:
+          - secretRef:
+              name: jx-boot-job-env-vars
+              optional: true
+          name: ""
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+          workingDir: /workspace/source
+        params:
+        - name: CHART_STORE
+          type: string
+          description: >-
+            The ClusterSecretStore every ExternalSecret in this repo must name
+            (docs/chart-standard.md S1). Read it from config/secrets.yaml.
+        - name: CHART_VALUES
+          type: string
+          description: >-
+            Path to the values file supplying the chart's required values. Never a
+            value a rule judges.
+          default: ""
+        steps:
+        - image: uses:jenkins-x/jx3-pipeline-catalog/tasks/git-clone/git-clone-pr.yaml@versionStream
+          name: ""
+          resources: {}
+
+        # Render here (jx-boot carries helm), judge next door (checkers image).
+        - image: ghcr.io/jenkins-x/jx-boot:3.17.126
+          name: render
+          resources: {}
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            shopt -s nullglob
+            mkdir -p /workspace/renders
+
+            charts=(charts/*/Chart.yaml)
+            if [ ${#charts[@]} -eq 0 ]; then
+              echo "==> no charts/*/Chart.yaml in this repo"
+              touch /workspace/renders/NONE
+              exit 0
+            fi
+
+            for c in "${charts[@]}"; do
+              dir=$(dirname "$c"); name=$(basename "$dir")
+              echo "==> helm dependency build $dir"
+              helm dependency build "$dir"
+              echo "==> helm lint $dir"
+              helm lint "$dir"
+              values=()
+              if [ -n "${CHART_VALUES:-}" ]; then
+                test -f "$CHART_VALUES" || {
+                  echo "FAIL: CHART_VALUES=$CHART_VALUES does not exist." >&2
+                  exit 1
+                }
+                values=(-f "$CHART_VALUES")
+                echo "==> helm template $dir (-f $CHART_VALUES)"
+              else
+                echo "==> helm template $dir (chart defaults)"
+              fi
+              helm template chart-standard "$dir" "${values[@]}" \
+                > "/workspace/renders/$name.yaml"
+              test -s "/workspace/renders/$name.yaml" || {
+                echo "FAIL: $dir rendered nothing." >&2
+                exit 1
+              }
+
+              # The behavioural half: render each declared off-switch flipped. A
+              # switch nobody flips in a test is a switch nobody has checked, and
+              # the failure is silent in both directions.
+              #
+              # The declaration is parsed by chartstd, not by a heredoc here: a
+              # Python block inside a `script: |` is the exact thing that broke
+              # this repo's YAML for three days in May.
+              decl="$dir/chart-standard-toggles.yaml"
+              printf '%s\n' "$name" > "/workspace/renders/$name.toggles"
+              if [ -f "$decl" ]; then
+                i=0
+                chartstd -list-toggles "$decl" > /tmp/toggles.txt || {
+                  echo "FAIL: cannot read $decl" >&2
+                  exit 1
+                }
+                while IFS='|' read -r path off; do
+                  [ -n "$path" ] || continue
+                  i=$((i+1))
+                  echo "==> helm template $dir --set $path=$off (toggle $i)"
+                  helm template chart-standard "$dir" "${values[@]}" \
+                    --set "$path=$off" \
+                    > "/workspace/renders/$name.off.$i.yaml"
+                done < /tmp/toggles.txt
+                printf '%s\n' "$i" > "/workspace/renders/$name.togglecount"
+              fi
+            done
+            ls -l /workspace/renders
+
+        # onError: continue so the report step runs after a failure.
+        - image: ghcr.io/mikelear/leartech-checkers:0.29.1
+          name: chart-standard
+          resources: {}
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            shopt -s nullglob
+            if [ -f /workspace/renders/NONE ]; then
+              echo "==> no chart in this repo; nothing to check"
+              exit 0
+            fi
+            command -v chartstd >/dev/null || {
+              echo "FAIL: chartstd missing from the checkers image; bump the pin." >&2
+              exit 1
+            }
+            args=()
+            # Base renders only: a *.off.N.yaml is a flipped render and would be
+            # judged as an object set of its own, inventing findings.
+            for f in /workspace/renders/*.yaml; do
+              case "$f" in *.off.*) continue ;; esac
+              args+=(-render "$f")
+            done
+            for c in charts/*/; do args+=(-chart "${c%/}"); done
+            args+=(-templates)
+            for decl in charts/*/chart-standard-toggles.yaml; do
+              [ -f "$decl" ] || continue
+              name=$(basename "$(dirname "$decl")")
+              args+=(-toggles "$decl")
+              n=0
+              [ -f "/workspace/renders/$name.togglecount" ] && \
+                n=$(cat "/workspace/renders/$name.togglecount")
+              i=0
+              while [ "$i" -lt "$n" ]; do
+                i=$((i+1))
+                args+=(-render-off "/workspace/renders/$name.off.$i.yaml")
+              done
+            done
+            set +e
+            chartstd -store "$CHART_STORE" "${args[@]}" \
+              > /workspace/.chartstd.log 2>&1
+            rc=$?
+            set -e
+            cat /workspace/.chartstd.log
+            if [ "$rc" -ne 0 ]; then
+              printf '%s\n' "$rc" > /workspace/.chartstd.rc
+            fi
+          onError: continue
+
+        - image: ghcr.io/mikelear/leartech-checkers:0.29.1
+          name: chart-standard-report
+          resources: {}
+          script: |
+            #!/usr/bin/env bash
+            set -uo pipefail
+            [ -f /workspace/renders/NONE ] && exit 0
+            count=$(ls /workspace/renders/*.yaml 2>/dev/null | wc -l | tr -d ' ')
+            echo "==> judged $count chart render(s) against store $CHART_STORE"
+            for f in /workspace/renders/*.yaml; do
+              echo "    $(basename "$f" .yaml): $(grep -c '^kind:' "$f") object(s)"
+            done
+
+        # The findings are the message.
+        - image: ghcr.io/mikelear/leartech-checkers:0.29.1
+          name: report
+          resources: {}
+          env:
+          - name: GIT_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: tekton-git
+                key: password
+                optional: true
+          - name: FORGE_API_URL
+            value: http://leartech-ship-proven-umbrella-leartech-forge-api.ship-proven.svc:8080
+          - name: LEARTECH_AUTH_SERVER_URL
+            value: https://hydra-sp-infra.jx.leartech.com
+          - name: LEARTECH_AUTH_CLIENT_ID
+            valueFrom:
+              secretKeyRef:
+                name: catalog-prpost-oauth
+                key: CLIENT_ID
+                optional: true
+          - name: LEARTECH_AUTH_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: catalog-prpost-oauth
+                key: CLIENT_SECRET
+                optional: true
+          script: |
+            #!/bin/bash
+            set -uo pipefail
+            if [ ! -f /workspace/.chartstd.rc ]; then
+              echo "==> chart-standard passed; nothing to report"
+              exit 0
+            fi
+            rc=$(cat /workspace/.chartstd.rc)
+            findings=$(grep -c '^S[0-9]' /workspace/.chartstd.log || true)
+            {
+              printf '### :x: Chart standard: **FAIL** `[%s]`\n\n' "${CLUSTER_ID:?}"
+              printf 'Store judged against: `%s`.%s\n\n' "$CHART_STORE" \
+                "${CHART_VALUES:+ Values: \`$CHART_VALUES\`.}"
+              printf '```\n'
+              grep -vE '^(FAIL: |$)' /workspace/.chartstd.log | head -n 40
+              printf '```\n'
+            } > /tmp/body.md
+            prpost -tool chart-standard -check chart-standard -outcome failure \
+              -cluster "${CLUSTER_ID:?}" \
+              -summary "chart-standard: $findings finding(s)" \
+              -body-file /tmp/body.md \
+              || echo "==> WARNING: comment not delivered; the check still fails"
+            exit "$rc"
+  podTemplate:
+    tolerations:
+    - key: sku
+      operator: Equal
+      value: build
+      effect: NoSchedule
+  serviceAccountName: tekton-bot
+  timeout: 20m0s
+status: {}

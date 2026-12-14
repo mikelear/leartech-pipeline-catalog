@@ -24,7 +24,7 @@ spec:
         # The catalog's tools, from the pinned image: fetching prpost from
         # raw.githubusercontent made the poster a different artefact from the merged one
         # for up to five minutes (that CDN serves cache-control: max-age=300).
-        - image: ghcr.io/mikelear/leartech-checkers:0.15.1
+        - image: ghcr.io/mikelear/leartech-checkers:0.29.1
           name: provide-catalog-tools
           resources: {}
           script: |
@@ -118,7 +118,7 @@ spec:
             The PR build may still be running. Re-run with \`/test dynamic-security-scan\` after the preview is deployed."
 
                 if [ -n "${FORGE_API_URL:-}" ] && [ -n "$PULL_NUMBER" ]; then
-                  /workspace/bin/prpost -tool dynamic-scan -check dynamic-scan -outcome pending -cluster "${CLUSTER_ID:-unknown}" -summary "skipped: preview not ready in 900s" -body-file /dev/stdin <<<"$SKIP_COMMENT") || true
+                  /workspace/bin/prpost -tool dynamic-scan -check dynamic-scan -outcome pending -cluster "${CLUSTER_ID:-unknown}" -summary "skipped: preview not ready in 900s" -body-file /dev/stdin <<<"$SKIP_COMMENT" || true
                 fi
                 exit 0
               fi
