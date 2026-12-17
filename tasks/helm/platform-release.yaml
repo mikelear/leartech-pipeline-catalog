@@ -169,59 +169,20 @@ spec:
           script: |
             #!/bin/sh
             set -e
-            # ONE RUN PER REPO, NOT PER SECOND. The name used to carry a
-            # timestamp, so every release stacked another Job — and Renovate is
-            # not built to run twice over the same repositories. Observed live
-            # after switching eight services to go-no-promote in one go: four
-            # Jobs for the SAME repo sat Running for 4-6 hours (a normal run is
-            # minutes), because concurrent runs over one repo deadlock on their
-            # shared git/cache state.
-            #
-            # A stable per-repo name gives natural de-duplication: a release
-            # while a run is in flight does not stack another, and the finished
-            # one is cleared by the next release.
-            # WHICH SCOPE. `renovate-pin-targets` watches only the repos that pin
-            # something (the four umbrellas + the two build-cluster repos) with
-            # `force.schedule: []`, so a release moves its own pins and nothing
-            # else. `renovate` — the estate-wide job over 57 repos — is the
-            # fallback for a cluster whose GitOps has not taken the new release.
-            #
-            # Kicking the estate job from every release is why, on 2026-11-19,
-            # `leartech-dotnet-service-template#18` took three new SHAs in ninety
-            # minutes: each estate run rebased every open dependency branch, and
-            # each rebase is a commit, which runs the whole presubmit set on both
-            # clusters.
-            SCOPE=""
-            for candidate in renovate-pin-targets renovate; do
-              if kubectl -n jx get cronjob "$candidate" >/dev/null 2>&1; then
-                SCOPE="$candidate"
-                break
-              fi
-            done
-            if [ -z "$SCOPE" ]; then
-              echo "::WARN no renovate cronjob on this cluster; nothing to kick"
-              exit 0
-            fi
-            echo "==> kicking $SCOPE"
-            JOB="renovate-after-${REPO_NAME:-release}"
-            if kubectl -n jx get job "${JOB}" >/dev/null 2>&1; then
-              done_=$(kubectl -n jx get job "${JOB}" -o jsonpath='{.status.conditions[?(@.type=="Complete")].status}')
-              fail_=$(kubectl -n jx get job "${JOB}" -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}')
-              if [ "$done_" = "True" ] || [ "$fail_" = "True" ]; then
-                kubectl -n jx delete job "${JOB}" --ignore-not-found >/dev/null 2>&1
+            # BUMP THE PINS. This is a PLATFORM (umbrella) release, so the pinned versions
+            # move in the build-cluster repo and each umbrella — the pin-targets scope.
+            # Scheduling every project of that job is 6 repos today; an umbrella release
+            # only needs that, not the estate-wide scan.
+            JOB=renovate-pin-targets
+            if ! kubectl -n jx get renovatejob "$JOB" >/dev/null 2>&1; then
+              JOB=renovate
+              if ! kubectl -n jx get renovatejob "$JOB" >/dev/null 2>&1; then
+                echo "::WARN no renovatejob on this cluster (the Renovate scans live on GCP only); nothing to trigger"
+                exit 0
               fi
             fi
-            if kubectl -n jx get job "${JOB}" >/dev/null 2>&1; then
-              echo "==> ${JOB} is still running for this repo — not stacking another (it will pick the tag up)"
-            else
-              rc=0
-              kubectl -n jx create job --from=cronjob/"${SCOPE}" "${JOB}" || rc=$?
-              if [ "$rc" -ne 0 ]; then
-                echo "::WARN renovate trigger exited ${rc}; the Monday cron will pick up the bump"
-              else
-                echo "==> ${JOB} created"
-              fi
-            fi
+            kubectl -n jx annotate renovatejob "$JOB" renovate-operator.mogenius.com/schedule-all=true --overwrite >/dev/null
+            echo "==> scheduled every project of renovatejob/${JOB}"
   podTemplate:
     tolerations:
     - key: sku
