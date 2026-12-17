@@ -159,33 +159,36 @@ spec:
           script: |
             #!/bin/sh
             set -e
-            # BUMP THE UMBRELLA PINS. A service release publishes a chart; the umbrella that
-            # pins it is what Renovate must re-read to bump the pin. Scheduling THIS repo would
-            # re-check this repo's own dependencies, which did not change — so this names the
-            # umbrella projects instead.
-            #
-            # The operator trigger is a PROJECT LIST on the RenovateJob annotation: the projects
-            # must exist as RenovateProjects (discovery has run). The operator acts on its next
-            # reconcile and removes the annotation.
+            # BUMP THE PINNERS, NOT EVERY UMBRELLA. A release publishes a chart; the umbrella whose
+            # Chart.yaml PINS that chart is what Renovate must re-read. Scheduling all five on every
+            # release re-ran all five (measured 17 Dec: a subscription-api release scheduled
+            # ai-gateway, infra, ship-proven, forge and sp-control). This asks each umbrella's
+            # Chart.yaml whether it lists the released chart and schedules only those.
+            . ./.jx/variables.sh
+            APP="${APP_NAME:-}"
             ORG="${REPO_OWNER:-mikelear}"
             JOB=renovate
             if ! kubectl -n jx get renovatejob "$JOB" >/dev/null 2>&1; then
               echo "::WARN no renovatejob/${JOB} on this cluster (the Renovate scans live on GCP only); nothing to trigger"
               exit 0
             fi
+            TOKEN=$(kubectl -n jx get secret tekton-git -o jsonpath='{.data.password}' | base64 -d)
+            kubectl -n jx get renovateprojects -l "renovate-operator.mogenius.com/renovatejob=${JOB}" \
+              -o jsonpath='{range .items[*]}{.spec.project}{"\n"}{end}' > /tmp/umbrella-known
             LIST=""
             for U in leartech-sp-control-umbrella leartech-ship-proven-umbrella leartech-infra-umbrella leartech-ai-gateway-umbrella leartech-forge-umbrella; do
-              if kubectl -n jx get renovateprojects -l "renovate-operator.mogenius.com/renovatejob=${JOB}" \
-                   -o jsonpath='{range .items[*]}{.spec.project}{"\n"}{end}' | grep -qx -- "$ORG/$U"; then
-                LIST="${LIST:+$LIST,}$ORG/$U"
-              fi
+              grep -qx -- "${ORG}/${U}" /tmp/umbrella-known || continue
+              curl -fsS -m 20 -H "Authorization: token ${TOKEN}" \
+                "https://raw.githubusercontent.com/${ORG}/${U}/main/charts/${U}/Chart.yaml" \
+                | grep -qE "^[[:space:]]*-?[[:space:]]*name:[[:space:]]*\"?${APP}\"?[[:space:]]*$" \
+                && LIST="${LIST:+$LIST,}${ORG}/${U}"
             done
             if [ -z "$LIST" ]; then
-              echo "::WARN no umbrella project discovered on renovatejob/${JOB}; the job's own schedule will pick the bump up"
+              echo "::WARN no umbrella pins ${APP}; nothing scheduled, the estate job's own run will pick any stale pin up"
               exit 0
             fi
             kubectl -n jx annotate renovatejob "$JOB" "renovate-operator.mogenius.com/schedule=${LIST}" --overwrite >/dev/null
-            echo "==> scheduled the umbrella projects for a pin bump"
+            echo "==> scheduled ${LIST} for the ${APP} pin bump"
   podTemplate:
     tolerations:
     - key: sku
