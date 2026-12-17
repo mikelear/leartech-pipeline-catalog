@@ -115,36 +115,33 @@ spec:
           script: |
             #!/bin/sh
             set -eo pipefail
-            # WHICH SCOPE TO KICK, in order of correctness.
+            # THE SCANS ARE RenovateJob CRs NOW (renovate-operator), not CronJobs.
+            # `kubectl create job --from=cronjob/renovate-catalog` was the old kick.
             #
-            # renovate-catalog is scoped to THIS repo (`repositories` is one
-            # entry) with `force.schedule: []`, so the one-shot runs now over the
-            # catalog and nothing else — it does not start an estate-wide run;
-            # the weekly `renovate` CronJob still owns that.
+            # The operator's own trigger is an ANNOTATION on the RenovateJob: set it and it
+            # schedules every project behind that job on the next reconcile (~1 min) and removes
+            # the annotation. renovate-catalog is scoped to this one repo, so schedule-all is
+            # the whole scope.
             #
-            # renovate-toolsets is the OLD target and is scoped to
-            # `leartech-automated-agent`, which is why the pin did not move for
-            # seven releases: the catalog published an image and kicked a run that
-            # renovates somebody else. Kept as a fallback so this step keeps
-            # working on a cluster whose GitOps has not taken the new release yet.
-            SCOPE=""
-            for candidate in renovate-catalog renovate-toolsets; do
-              if kubectl -n jx get cronjob "$candidate" >/dev/null 2>&1; then
-                SCOPE="$candidate"
-                break
+            # Guard on the CRD: on a cluster that never had Renovate (the az cluster) there is
+            # nothing to dispatch, and that is reported, not failed — the gcp release of this
+            # same commit does the bump.
+            if ! kubectl -n jx get renovatejob renovate-catalog >/dev/null 2>&1; then
+              if kubectl -n jx get cronjob renovate-catalog >/dev/null 2>&1; then
+                echo "==> NOTE: the RenovateJob renovate-catalog is not on this cluster yet;"
+                echo "    falling back to the old cronjob kick."
+                JOB="renovate-after-checkers-$(date +%s)"
+                kubectl -n jx create job "$JOB" --from=cronjob/renovate-catalog
+                exit 0
               fi
-            done
-            if [ -z "$SCOPE" ]; then
-              echo "==> neither cronjob/renovate-catalog nor cronjob/renovate-toolsets"
-              echo "    exists on this cluster. Renovate and its GitHub token live on"
-              echo "    GCP only, so there is nothing to dispatch here; the GCP release"
-              echo "    of this same commit does the bump."
+              echo "==> no renovatejob/renovate-catalog on this cluster. Renovate and its GitHub"
+              echo "    token live on GCP only, so there is nothing to dispatch here; the GCP"
+              echo "    release of this same commit does the bump."
               exit 0
             fi
-            [ "$SCOPE" = "renovate-catalog" ] || echo "==> NOTE: renovate-catalog is not on this cluster yet; falling back to $SCOPE, which is scoped to leartech-automated-agent and will NOT move this repo's pin"
-            JOB="renovate-after-checkers-$(date +%s)"
-            echo "==> dispatching $SCOPE: job/$JOB"
-            kubectl -n jx create job "$JOB" --from=cronjob/"$SCOPE"
+            echo "==> scheduling the renovate-catalog RenovateJob (annotation trigger)"
+            kubectl -n jx annotate renovatejob renovate-catalog \
+              renovate-operator.mogenius.com/schedule-all=true --overwrite
   podTemplate:
     tolerations:
     - key: sku
