@@ -40,7 +40,7 @@ spec:
           name: ""
           resources: {}
         # renovate: datasource=docker depName=hadolint/hadolint
-        - image: hadolint/hadolint:v2.16.1-alpine
+        - image: hadolint/hadolint:v2.17.0-alpine
           name: dockerfile-lint
           resources: {}
           script: |
