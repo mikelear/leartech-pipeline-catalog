@@ -73,6 +73,13 @@ spec:
                 configMapKeyRef:
                   name: ai-review-cluster-config
                   key: CLUSTER_ID
+                  optional: true
+            - name: CAPABILITIES
+              valueFrom:
+                configMapKeyRef:
+                  name: sp-cluster-profile
+                  key: CAPABILITIES
+                  optional: true
             # Per-cluster toggle for the self-hosted (ollama) reviewer.
             # Only clusters with an ML/GPU node pool run it. Set "true" in
             # the ai-review-cluster-config ConfigMap on GPU clusters (az);
@@ -114,6 +121,20 @@ spec:
             # unset — `set -u` would break the `[ -n "$VAR" ]` guards, so `set -e` only.
             # Steps that are intentionally non-blocking use `|| true` (RAG, auto-capture).
             echo "AI Code Review for $REPO_OWNER/$REPO_NAME PR #$PULL_NUMBER"
+
+            # No gateway key means no review: say so and stop, rather than reporting a
+            # verdict that is not one.
+            # proven-by: capability_gate_test.sh
+            caps=" ${CAPABILITIES:-} "
+            case "$caps" in
+              *" ai-review "*) ;;
+              *) echo 'skipped: ai-review — this cluster has no ai-review capability (CAPABILITIES in sp-cluster-profile does not list ai-review)'
+                 exit 0 ;;
+            esac
+            if [ -z "${AI_GATEWAY_API_KEY:-}" ]; then
+              echo 'skipped: ai-review — the gateway key is empty (no ai-review-api-keys secret here)'
+              exit 0
+            fi
 
             # Clone standards repo for review context
             echo "Cloning standards repo..."

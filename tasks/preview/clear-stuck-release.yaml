@@ -55,6 +55,12 @@ spec:
         metadata: {}
         stepTemplate:
           env:
+          - name: CAPABILITIES
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: CAPABILITIES
+                optional: true
           - name: HOME
             value: /tekton/home
           name: ""
@@ -67,6 +73,13 @@ spec:
           script: |
             #!/usr/bin/env sh
             set -e
+
+            caps=" ${CAPABILITIES:-} "
+            case "$caps" in
+              *" preview "*) ;;
+              *) echo 'skipped: preview — this cluster has no preview world (CAPABILITIES in sp-cluster-profile does not list preview)'
+                 exit 0 ;;
+            esac
 
             if [ -z "${PULL_NUMBER:-}" ]; then
               echo "==> no PULL_NUMBER — not a PR build, so there is no preview namespace"
