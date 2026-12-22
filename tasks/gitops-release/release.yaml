@@ -1,0 +1,276 @@
+# The release a CUSTOMER's service runs when a change merges to main.
+#
+# The other release tasks here are the build cluster's JX release: next-version from an anchor
+# tag, `platform-promote` across gcp/az worlds, a chart published to the platform registry.
+# A customer's service deploys to its OWN cluster from its OWN forge, so the chain is:
+#
+#   next-version   the version comes from the pin in <org>/gitops helmfiles/<env>/<service>.yaml
+#   build-image    kaniko to $PUSH_CONTAINER_REGISTRY/$DOCKER_REGISTRY_ORG/$APP_NAME:$VERSION
+#   promote        a pull request on <org>/gitops: the pin AND the image tag set to the version
+#   announce       a comment on that pull request saying what was written
+#
+# Every cluster fact comes from sp-cluster-profile (the cluster's own ConfigMap, in the
+# namespace this pod runs in) — no registry, host or repo is written into this file.
+# The pull request and the comment go through forge-api, so the same task serves a Forge and
+# a GitHub customer. The git push does not: forge-api has no commit endpoint.
+#
+# proven-by: gitops_release_test.sh
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  creationTimestamp: null
+  name: release
+spec:
+  pipelineSpec:
+    tasks:
+    - name: from-build-pack
+      resources: {}
+      taskSpec:
+        metadata: {}
+        stepTemplate:
+          env:
+          - name: HOME
+            value: /tekton/home
+          - name: GITOPS_REPOS
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: GITOPS_REPOS
+                optional: true
+          - name: PUSH_CONTAINER_REGISTRY
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: PUSH_CONTAINER_REGISTRY
+                optional: true
+          - name: DOCKER_REGISTRY_ORG
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: DOCKER_REGISTRY_ORG
+                optional: true
+          - name: KANIKO_FLAGS
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: KANIKO_FLAGS
+                optional: true
+          - name: DOMAIN
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: DOMAIN
+                optional: true
+          - name: CLUSTER_ID
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: CLUSTER_ID
+                optional: true
+          - name: AUTH_SERVER_URL
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: AUTH_SERVER_URL
+                optional: true
+          - name: FORGE_API_URL
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: FORGE_API_URL
+                optional: true
+          - name: GIT_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: tekton-git
+                key: password
+                optional: true
+          - name: LEARTECH_AUTH_CLIENT_ID
+            valueFrom:
+              secretKeyRef:
+                name: catalog-prpost-oauth
+                key: CLIENT_ID
+                optional: true
+          - name: LEARTECH_AUTH_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: catalog-prpost-oauth
+                key: CLIENT_SECRET
+                optional: true
+          envFrom:
+          - secretRef:
+              name: jx-boot-job-env-vars
+              optional: true
+          name: ""
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+          workingDir: /workspace/source
+        steps:
+        - image: uses:jenkins-x/jx3-pipeline-catalog/tasks/git-clone/git-clone.yaml@versionStream
+          name: ""
+          resources: {}
+        # 1. THE VERSION, read from the gitops helmfile's pin for this service. A service that
+        # has not released yet carries the chart default there, which is not a release version.
+        - image: ghcr.io/jenkins-x/jx-boot:3.17.130
+          name: next-version
+          resources: {}
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            repo=$(printf '%s\n' "${GITOPS_REPOS:-}" | sed '/^[[:space:]]*#/d;/^[[:space:]]*$/d' | head -1)
+            if [ -z "$repo" ]; then
+              echo "FAIL: GITOPS_REPOS is empty — sp-cluster-profile in this namespace has no GITOPS_REPOS key, so there is nowhere to promote to" >&2
+              exit 1
+            fi
+            svc=$(basename "$(git config --get remote.origin.url)" .git)
+            env="${GITOPS_ENV:-staging}"
+            url=$(printf '%s' "$repo" | sed "s#^https://#https://x-access-token:${GIT_TOKEN}@#")
+            git clone -q --depth 1 "$url" /workspace/gitops
+            cur=$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\}.*/\1/p' "/workspace/gitops/helmfiles/${env}/${svc}.yaml" 2>/dev/null | head -1)
+            echo "==> the pin in ${repo} helmfiles/${env}/${svc}.yaml is: ${cur:-none}"
+            if printf '%s' "$cur" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+              new=$(printf '%s' "$cur" | awk -F. '{printf "%d.%d.%d", $1, $2, $3+1}')
+            else
+              new=0.1.0
+            fi
+            echo "$new" > /workspace/version
+            {
+              echo "SVC=${svc}"
+              echo "ENV=${env}"
+              echo "GITOPS_CLONE=$url"
+              echo "GITOPS_ORG=$(printf '%s' "$repo" | sed -E 's#^https://[^/]+/([^/]+)/.*#\1#')"
+              echo "GITOPS_HOST=$(printf '%s' "$repo" | sed -E 's#^https://([^/]+)/.*#\1#')"
+            } > /workspace/release.env
+            echo "==> next version: ${new}"
+        - image: ghcr.io/mikelear/leartech-checkers:0.67.6
+          name: sp-variables
+          resources: {}
+          script: |
+            #!/bin/sh
+            set -eu
+            spvariables -version "$(cat /workspace/version)"
+        # 2. THE IMAGE. The credential is the pod's own (workload identity); a cluster that
+        # instead mounts a docker config at /tekton/creds gets it copied in.
+        - image: gcr.io/kaniko-project/executor:v1.24.0-debug
+          name: build-container-build
+          resources:
+            requests:
+              cpu: "1"
+              memory: 2Gi
+          script: |
+            #!/busybox/sh
+            set -e
+            source .jx/variables.sh
+            if [ -f /tekton/creds/.docker/config.json ]; then
+              mkdir -p /kaniko/.docker
+              cp /tekton/creds/.docker/config.json /kaniko/.docker/config.json
+            else
+              echo "==> no /tekton/creds/.docker/config.json: pushing with the pod's own credential"
+            fi
+            if [ -z "${PUSH_CONTAINER_REGISTRY:-}" ] || [ -z "${DOCKER_REGISTRY_ORG:-}" ]; then
+              echo "FAIL: PUSH_CONTAINER_REGISTRY/DOCKER_REGISTRY_ORG are empty — sp-cluster-profile in this namespace has no registry keys, so the image has no destination" >&2
+              exit 1
+            fi
+            echo "==> $APP_NAME:$VERSION -> $PUSH_CONTAINER_REGISTRY/$DOCKER_REGISTRY_ORG"
+            /kaniko/executor $KANIKO_FLAGS \
+              --cache=true \
+              --cache-repo="$PUSH_CONTAINER_REGISTRY/$DOCKER_REGISTRY_ORG/kaniko-cache" \
+              --cache-ttl=168h \
+              --context=/workspace/source \
+              --dockerfile="${DOCKERFILE_PATH:-Dockerfile}" \
+              --build-arg VERSION="$VERSION" \
+              --destination="$PUSH_CONTAINER_REGISTRY/$DOCKER_REGISTRY_ORG/$APP_NAME:$VERSION"
+        # 3. THE PROMOTE. The pin in the helmfile and the image tag in the manifest are the same
+        # string on purpose: deploy-health compares them. forge-api's ensurePR adopts an open
+        # pull request for the same head, so a retried release reuses it instead of failing.
+        - image: ghcr.io/jenkins-x/jx-boot:3.17.130
+          name: promote
+          resources: {}
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            . /workspace/release.env
+            . .jx/variables.sh
+            mint() {
+              curl -fsS -X POST -H 'Content-Type: application/x-www-form-urlencoded' \
+                -d "grant_type=client_credentials&client_id=${LEARTECH_AUTH_CLIENT_ID}&client_secret=${LEARTECH_AUTH_CLIENT_SECRET}&audience=leartech-forge-api&scope=leartechapi.internal_services" \
+                "${AUTH_SERVER_URL}/oauth2/token" | sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p'
+            }
+            if [ -z "${FORGE_API_URL:-}" ] || [ -z "${AUTH_SERVER_URL:-}" ]; then
+              echo "FAIL: FORGE_API_URL/AUTH_SERVER_URL are empty — sp-cluster-profile in this namespace does not carry them, so the promote pull request cannot be opened" >&2
+              exit 1
+            fi
+            image="$PUSH_CONTAINER_REGISTRY/$DOCKER_REGISTRY_ORG/$APP_NAME:$VERSION"
+            cd /workspace/gitops
+            git config user.email "tekton-bot@${DOMAIN:-localhost}"
+            git config user.name "tekton-bot"
+            git checkout -q -B "release/${SVC}-${VERSION}"
+            sed -i -E "s#^( *image: *)[^ ]*\$#\1${image}#" "envs/${ENV}/${SVC}.yaml"
+            sed -i -E "s#^version: .*#version: \"${VERSION}\"#" "helmfiles/${ENV}/${SVC}.yaml"
+            if git diff --quiet; then
+              echo "==> ${SVC} ${VERSION} is already pinned; nothing to promote"
+            else
+              git -c commit.gpgsign=false commit -qam "${SVC} ${VERSION}: the release wrote this version"
+              git push -q origin "release/${SVC}-${VERSION}"
+            fi
+            tok=$(mint)
+            if [ -z "$tok" ]; then
+              echo "FAIL: no s2s token from ${AUTH_SERVER_URL} — catalog-prpost-oauth is missing in this namespace, so the promote pull request cannot be opened" >&2
+              exit 1
+            fi
+            body=$(printf 'Opened by %s %s release for the merged commit %s.' "$SVC" "$VERSION" "$(git -C /workspace/source rev-parse --short HEAD)")
+            num=$(curl -fsS -X POST \
+              -H "Authorization: Bearer ${tok}" \
+              -H "X-Forge-Host: ${GITOPS_HOST}" \
+              -H 'Content-Type: application/json' \
+              -d "{\"head\":\"release/${SVC}-${VERSION}\",\"base\":\"main\",\"title\":\"${SVC} ${VERSION}: the release wrote this version\",\"body\":\"${body}\"}" \
+              "${FORGE_API_URL}/repos/${GITOPS_ORG}/gitops/pulls" | sed -n 's/.*"number":\([0-9]*\).*/\1/p')
+            if [ -z "$num" ]; then
+              echo "FAIL: forge-api returned no pull request number" >&2
+              exit 1
+            fi
+            echo "$num" > /workspace/promote_pr_number
+            echo "$tok" > /workspace/forge_token
+            echo "==> promote pull request: ${GITOPS_ORG}/gitops#${num}"
+        # 4. THE ANNOUNCE. What the release wrote, on the pull request whose merge is the promote.
+        - image: ghcr.io/jenkins-x/jx-boot:3.17.130
+          name: announce
+          resources: {}
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            . /workspace/release.env
+            . .jx/variables.sh
+            num=$(cat /workspace/promote_pr_number)
+            tok=$(cat /workspace/forge_token)
+            image="$PUSH_CONTAINER_REGISTRY/$DOCKER_REGISTRY_ORG/$APP_NAME:$VERSION"
+            cat > /tmp/announce.md <<MD
+            ### ${APP_NAME} ${VERSION} is released
+
+            | what the release did | value |
+            |---|---|
+            | image | \`${image}\` |
+            | pin | \`helmfiles/${ENV}/${APP_NAME}.yaml\` version \`${VERSION}\` |
+            | manifest | \`envs/${ENV}/${APP_NAME}.yaml\` |
+
+            Merging this pull request is the promote: the Deployment in \`${ENV}\` then runs the new image.
+            MD
+            body=$(awk 'BEGIN{ORS=""} {gsub(/\\/,"\\\\"); gsub(/"/,"\\\""); printf "%s\\n", $0}' /tmp/announce.md)
+            curl -fsS -X POST \
+              -H "Authorization: Bearer ${tok}" \
+              -H "X-Forge-Host: ${GITOPS_HOST}" \
+              -H 'Content-Type: application/json' \
+              -d "{\"body\":\"${body}\",\"sticky_key\":\"release\"}" \
+              "${FORGE_API_URL}/repos/${GITOPS_ORG}/gitops/issues/${num}/comments" > /dev/null
+            echo "==> markup posted to ${GITOPS_ORG}/gitops#${num}"
+  podTemplate:
+    tolerations:
+    - key: sku
+      operator: Equal
+      value: build
+      effect: NoSchedule
+  serviceAccountName: tekton-bot
+  timeout: 1h0m0s
+status: {}
