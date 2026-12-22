@@ -15,6 +15,12 @@ spec:
           env:
           - name: HOME
             value: /tekton/home
+          - name: CAPABILITIES
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: CAPABILITIES
+                optional: true
           resources:
             requests:
               cpu: 200m
@@ -85,6 +91,13 @@ spec:
           script: |
             #!/bin/bash
             set -e
+
+            caps=" ${CAPABILITIES:-} "
+            case "$caps" in
+              *" dynamic-scan "*) ;;
+              *) echo 'skipped: dynamic-scan — this cluster has no preview world to scan (CAPABILITIES in sp-cluster-profile does not list dynamic-scan)'
+                 exit 0 ;;
+            esac
 
             APP_NAME="${REPO_NAME}"
             PREVIEW_NS="jx-${REPO_OWNER}-${APP_NAME}-pr-${PULL_NUMBER}"

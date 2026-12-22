@@ -26,7 +26,7 @@ ok()  { echo "  ok   $*"; }
 #    cluster without the ConfigMap has no capabilities, it must not fail to START).
 for f in tasks/go/pullrequest.yaml tasks/angular/pullrequest.yaml \
          tasks/preview/clear-stuck-release.yaml tasks/ai-review/pullrequest.yaml \
-         tasks/end2end/pullrequest.yaml; do
+         tasks/end2end/pullrequest.yaml tasks/security-scan/dynamic/pullrequest.yaml; do
   if grep -q 'name: sp-cluster-profile' "$f" && grep -q 'key: CAPABILITIES' "$f"; then
     ok "$f declares CAPABILITIES"
   else
@@ -37,7 +37,7 @@ done
 # 2. every gated step actually branches on it, and says `skipped:` when it does not apply.
 for f in tasks/go/pullrequest.yaml tasks/angular/pullrequest.yaml \
          tasks/preview/clear-stuck-release.yaml tasks/ai-review/pullrequest.yaml \
-         tasks/end2end/pullrequest.yaml; do
+         tasks/end2end/pullrequest.yaml tasks/security-scan/dynamic/pullrequest.yaml; do
   n=$(grep -c 'CAPABILITIES' "$f" || true)
   if [ "$n" -lt 2 ]; then
     bad "$f declares CAPABILITIES but never reads it"
