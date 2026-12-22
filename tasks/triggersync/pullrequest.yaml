@@ -59,9 +59,17 @@ spec:
                 key: CLUSTER_ID
                 optional: true
           - name: FORGE_API_URL
-            value: http://leartech-ship-proven-umbrella-leartech-forge-api.ship-proven.svc:8080
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: FORGE_API_URL
+                optional: true
           - name: LEARTECH_AUTH_SERVER_URL
-            value: https://hydra-sp-infra.jx.leartech.com
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: AUTH_SERVER_URL
+                optional: true
           - name: LEARTECH_AUTH_CLIENT_ID
             valueFrom:
               secretKeyRef:

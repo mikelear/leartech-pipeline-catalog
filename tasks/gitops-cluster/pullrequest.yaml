@@ -176,7 +176,11 @@ spec:
                 key: password
                 optional: true
           - name: LEARTECH_AUTH_SERVER_URL
-            value: https://hydra-sp-infra.jx.leartech.com
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: AUTH_SERVER_URL
+                optional: true
           - name: LEARTECH_AUTH_CLIENT_ID
             valueFrom:
               secretKeyRef:
