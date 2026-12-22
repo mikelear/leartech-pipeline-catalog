@@ -221,7 +221,12 @@ spec:
               exit 0
             fi
             source .jx/variables.sh
-            cp /tekton/creds/.docker/config.json /kaniko/.docker/config.json
+            if [ -f /tekton/creds/.docker/config.json ]; then
+              mkdir -p /kaniko/.docker
+              cp /tekton/creds/.docker/config.json /kaniko/.docker/config.json
+            else
+              echo '==> no docker config at /tekton/creds: pushing with the credential the pod already has'
+            fi
             # Layer cache — see release.yaml for rationale. Same cache repo
             # shared across PR + release builds, so PR snapshots warm the cache
             # for the eventual release build of the merged commit.
@@ -264,6 +269,12 @@ spec:
           name: preview
           resources: {}
           env:
+          - name: CAPABILITIES
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: CAPABILITIES
+                optional: true
           - name: DOMAIN
             valueFrom:
               configMapKeyRef:
@@ -315,6 +326,12 @@ spec:
           script: |
             #!/bin/bash
             set -eo pipefail
+            caps=" ${CAPABILITIES:-} "
+            case "$caps" in
+              *" preview "*) ;;
+              *) echo 'skipped: preview — this cluster has no preview world (CAPABILITIES in sp-cluster-profile does not list preview)'
+                 exit 0 ;;
+            esac
             go_build_rc=$(cat /workspace/.go-build.rc 2>/dev/null || echo 0)
             if [ "$go_build_rc" != "0" ]; then
               echo '==> go build failed - not promoting a preview'

@@ -3,3 +3,4 @@ REPO_OWNER=acme
 REPO_NAME=thing
 PULL_NUMBER=7
 FORGE_API_URL=http://forge.invalid
+CAPABILITIES=preview ai-review dynamic-scan end2end

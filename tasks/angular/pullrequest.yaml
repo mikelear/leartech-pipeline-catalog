@@ -205,7 +205,12 @@ spec:
             #!/busybox/sh
             [ -f /workspace/.ng-build.rc ] && exit 0
             source .jx/variables.sh
-            cp /tekton/creds/.docker/config.json /kaniko/.docker/config.json
+            if [ -f /tekton/creds/.docker/config.json ]; then
+              mkdir -p /kaniko/.docker
+              cp /tekton/creds/.docker/config.json /kaniko/.docker/config.json
+            else
+              echo '==> no docker config at /tekton/creds: pushing with the credential the pod already has'
+            fi
             # Layer cache — see angular/release.yaml for rationale. PR builds
             # warm the cache for release, especially the npm-install layer.
             /kaniko/executor $KANIKO_FLAGS \
@@ -222,9 +227,22 @@ spec:
         - image: ghcr.io/jenkins-x/jx-boot:3.17.152
           name: promote-jx-preview
           resources: {}
+          env:
+          - name: CAPABILITIES
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: CAPABILITIES
+                optional: true
           script: |
             #!/usr/bin/env sh
             set -e
+            caps=" ${CAPABILITIES:-} "
+            case "$caps" in
+              *" preview "*) ;;
+              *) echo 'skipped: preview — this cluster has no preview world (CAPABILITIES in sp-cluster-profile does not list preview)'
+                 exit 0 ;;
+            esac
             [ -f /workspace/.ng-build.rc ] && exit 0
             source .jx/variables.sh
             jx preview create
