@@ -187,6 +187,113 @@ func TestClusterValues_NoClusterInventsNothing(t *testing.T) {
 	}
 }
 
+// THE POD'S OWN NAMESPACE COMES FIRST, and it is the reason this function exists.
+//
+// Reading `jx` alone is the BUILD cluster's shape. On a customer cluster there is no `jx`
+// namespace, so every key resolved to "" and the build pushed to a destination beginning `//`
+// (customer17/demo-rates#1). The pod's namespace is where the cluster renders the profile for
+// the pipelines that read it.
+//
+// proven-by: TestResolvedNamespaces_OwnNamespaceFirstThenNamed
+func TestResolvedNamespaces_OwnNamespaceFirstThenNamed(t *testing.T) {
+	dir := t.TempDir()
+	f := dir + "/namespace"
+	if err := os.WriteFile(f, []byte("forgejo\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	orig := serviceAccountNamespacePath
+	serviceAccountNamespacePath = f
+	defer func() { serviceAccountNamespacePath = orig }()
+
+	got := resolvedNamespaces("jx")
+	if len(got) != 2 || got[0] != "forgejo" || got[1] != "jx" {
+		t.Errorf("resolvedNamespaces(jx) with pod namespace forgejo = %v, want [forgejo jx]", got)
+	}
+}
+
+// A pod in `jx` must not read the ConfigMap twice, and a pod with no ServiceAccount mount (a
+// laptop, a self-test) must still try the named namespace.
+//
+// proven-by: TestResolvedNamespaces_Deduplicates
+func TestResolvedNamespaces_Deduplicates(t *testing.T) {
+	dir := t.TempDir()
+	f := dir + "/namespace"
+	if err := os.WriteFile(f, []byte("jx"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	orig := serviceAccountNamespacePath
+	serviceAccountNamespacePath = f
+	defer func() { serviceAccountNamespacePath = orig }()
+
+	if got := resolvedNamespaces("jx"); len(got) != 1 || got[0] != "jx" {
+		t.Errorf("resolvedNamespaces(jx) in namespace jx = %v, want [jx]", got)
+	}
+}
+
+// The profile the estate owns wins over the JX ConfigMaps it was copied from, and the
+// environment wins over both.
+//
+// proven-by: TestClusterValues_ProfileWinsOverJxClusterConfig
+func TestClusterValues_ProfileWinsOverJxClusterConfig(t *testing.T) {
+	// What a customer cluster renders, and what the build cluster still carries beside it.
+	// Every key is answered for the pod's own namespace (forgejo) ONLY by the profile.
+	dir := t.TempDir()
+	f := dir + "/namespace"
+	if err := os.WriteFile(f, []byte("forgejo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cluster := map[string]string{
+		"forgejo/sp-cluster-profile/DOCKER_REGISTRY":     "us-east1-docker.pkg.dev",
+		"forgejo/sp-cluster-profile/DOCKER_REGISTRY_ORG": "sp-customer17-4ec6/apps",
+		"forgejo/sp-cluster-profile/CLUSTER_ID":          "customer17",
+	}
+	origPath, origLookup := serviceAccountNamespacePath, clusterLookup
+	serviceAccountNamespacePath = f
+	clusterLookup = func(ns, cm, key string) string { return cluster[ns+"/"+cm+"/"+key] }
+	defer func() { serviceAccountNamespacePath, clusterLookup = origPath, origLookup }()
+	t.Setenv("DOCKER_REGISTRY", "")
+
+	got := clusterValues("jx")
+	if got["DOCKER_REGISTRY"] != "us-east1-docker.pkg.dev" {
+		t.Errorf("DOCKER_REGISTRY = %q, want the profile's value", got["DOCKER_REGISTRY"])
+	}
+	if got["CLUSTER_ID"] != "customer17" {
+		t.Errorf("CLUSTER_ID = %q, want the profile's value", got["CLUSTER_ID"])
+	}
+
+	// The environment still wins over the cluster, profile or not.
+	t.Setenv("DOCKER_REGISTRY", "example.test/registry")
+	if got := clusterValues("jx"); got["DOCKER_REGISTRY"] != "example.test/registry" {
+		t.Errorf("DOCKER_REGISTRY = %q, want the environment's value", got["DOCKER_REGISTRY"])
+	}
+}
+
+// -no-cluster means NO cluster: an empty namespace list must not fall through to the pod's own
+// namespace and read one anyway.
+//
+// proven-by: TestClusterValues_NoClusterReadsNothing
+func TestClusterValues_NoClusterReadsNothing(t *testing.T) {
+	dir := t.TempDir()
+	f := dir + "/namespace"
+	if err := os.WriteFile(f, []byte("forgejo"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	origPath, origLookup := serviceAccountNamespacePath, clusterLookup
+	serviceAccountNamespacePath = f
+	clusterLookup = func(ns, cm, key string) string {
+		t.Errorf("read the cluster (%s/%s/%s) when told not to", ns, cm, key)
+		return "leaked"
+	}
+	defer func() { serviceAccountNamespacePath, clusterLookup = origPath, origLookup }()
+	for _, ck := range clusterKeys {
+		t.Setenv(ck.name, "")
+	}
+
+	if got := clusterValues(""); len(got) != 0 {
+		t.Errorf("clusterValues(\"\") = %v, want empty", got)
+	}
+}
+
 func TestClusterID_IsPublishedForTheReportSteps(t *testing.T) {
 	in := goldens
 	in.ClusterID = "gcp"

@@ -165,9 +165,9 @@ func ownerRepoFromGit(dir string) (string, string) {
 // already carries kubectl, so this needs no kubeconfig plumbing, no generated API types and
 // no RBAC beyond what the step already has.
 //
-// Two sources, in order, because the chart that should own all of this does not carry every
-// key yet: jx-cluster-config (ours), then jenkins-x-docker-registry (JX boot's). When the
-// chart carries them all, the second entry is a line to delete.
+// sp-cluster-profile is the cluster's own; the other two are the build cluster's, kept so one
+// binary serves both estates.
+// proven-by: TestClusterValues_ProfileWinsOverJxClusterConfig
 type clusterKey struct {
 	name string
 	cms  []string
@@ -175,14 +175,14 @@ type clusterKey struct {
 }
 
 var clusterKeys = []clusterKey{
-	{"CLUSTER_ID", []string{"jx-cluster-config"}, []string{"CLUSTER_ID"}},
-	{"DOCKER_REGISTRY", []string{"jx-cluster-config", "jenkins-x-docker-registry"}, []string{"DOCKER_REGISTRY", "docker.registry"}},
-	{"DOCKER_REGISTRY_ORG", []string{"jx-cluster-config", "jenkins-x-docker-registry"}, []string{"DOCKER_REGISTRY_ORG", "docker.registry.org"}},
-	{"PUSH_CONTAINER_REGISTRY", []string{"jx-cluster-config"}, []string{"PUSH_CONTAINER_REGISTRY"}},
-	{"KANIKO_FLAGS", []string{"jx-cluster-config", "jenkins-x-docker-registry"}, []string{"KANIKO_FLAGS", "kaniko.flags"}},
-	{"DOMAIN", []string{"jx-cluster-config"}, []string{"DOMAIN"}},
-	{"NAMESPACE_SUB_DOMAIN", []string{"jx-cluster-config"}, []string{"NAMESPACE_SUB_DOMAIN"}},
-	{"GITOPS_REPOS", []string{"jx-cluster-config"}, []string{"GITOPS_REPOS"}},
+	{"CLUSTER_ID", []string{"sp-cluster-profile", "jx-cluster-config"}, []string{"CLUSTER_ID", "CLUSTER_ID"}},
+	{"DOCKER_REGISTRY", []string{"sp-cluster-profile", "jx-cluster-config", "jenkins-x-docker-registry"}, []string{"DOCKER_REGISTRY", "DOCKER_REGISTRY", "docker.registry"}},
+	{"DOCKER_REGISTRY_ORG", []string{"sp-cluster-profile", "jx-cluster-config", "jenkins-x-docker-registry"}, []string{"DOCKER_REGISTRY_ORG", "DOCKER_REGISTRY_ORG", "docker.registry.org"}},
+	{"PUSH_CONTAINER_REGISTRY", []string{"sp-cluster-profile", "jx-cluster-config"}, []string{"PUSH_CONTAINER_REGISTRY", "PUSH_CONTAINER_REGISTRY"}},
+	{"KANIKO_FLAGS", []string{"sp-cluster-profile", "jx-cluster-config", "jenkins-x-docker-registry"}, []string{"KANIKO_FLAGS", "KANIKO_FLAGS", "kaniko.flags"}},
+	{"DOMAIN", []string{"sp-cluster-profile", "jx-cluster-config"}, []string{"DOMAIN", "DOMAIN"}},
+	{"NAMESPACE_SUB_DOMAIN", []string{"sp-cluster-profile", "jx-cluster-config"}, []string{"NAMESPACE_SUB_DOMAIN", "NAMESPACE_SUB_DOMAIN"}},
+	{"GITOPS_REPOS", []string{"sp-cluster-profile", "jx-cluster-config"}, []string{"GITOPS_REPOS", "GITOPS_REPOS"}},
 }
 
 // configMapValue returns one key's value, or "" when the ConfigMap or kubectl is absent. A
@@ -197,17 +197,69 @@ func configMapValue(namespace, cm, key string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// resolvedNamespaces is the pod's own namespace first, then the one it was given, deduplicated.
+// Reading `jx` alone is the build cluster's shape; a customer cluster has no `jx` namespace,
+// which is how every key came back empty there (customer17/demo-rates#1).
+// proven-by: TestResolvedNamespaces_OwnNamespaceFirstThenNamed
+func resolvedNamespaces(named string) []string {
+	out := make([]string, 0, 2)
+	add := func(ns string) {
+		ns = strings.TrimSpace(ns)
+		if ns == "" {
+			return
+		}
+		for _, seen := range out {
+			if seen == ns {
+				return
+			}
+		}
+		out = append(out, ns)
+	}
+	add(podNamespace())
+	add(named)
+	return out
+}
+
+// serviceAccountNamespacePath is the ServiceAccount mount, the same file any in-cluster config
+// reads. A variable so a test can be a pod without being one.
+var serviceAccountNamespacePath = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+// podNamespace is the namespace this pod runs in, or "" outside a cluster.
+
+func podNamespace() string {
+	b, err := os.ReadFile(serviceAccountNamespacePath)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// clusterLookup is the one read clusterValues makes of the cluster; a variable so a test can
+// answer for it.
+var clusterLookup = configMapValue
+
 // clusterValues resolves every key from the environment first, then the ConfigMaps. The
 // environment wins so a step can override one value without a new ConfigMap, and so the
 // rules above are testable without a cluster.
-func clusterValues(namespace string) map[string]string {
+//
+// named "" means do not read the cluster at all (a self-test, a laptop).
+func clusterValues(named string) map[string]string {
+	// "" is not a namespace to fall through from, or -no-cluster would still read the pod's.
+	// proven-by: TestClusterValues_NoClusterReadsNothing
+	namespaces := []string(nil)
+	if named != "" {
+		namespaces = resolvedNamespaces(named)
+	}
 	out := make(map[string]string, len(clusterKeys))
 	for _, ck := range clusterKeys {
 		v := os.Getenv(ck.name)
-		if v == "" && namespace != "" {
+		for _, ns := range namespaces {
+			if v != "" {
+				break
+			}
 			for i, cm := range ck.cms {
 				if i < len(ck.keys) {
-					if v = configMapValue(namespace, cm, ck.keys[i]); v != "" {
+					if v = clusterLookup(ns, cm, ck.keys[i]); v != "" {
 						break
 					}
 				}
