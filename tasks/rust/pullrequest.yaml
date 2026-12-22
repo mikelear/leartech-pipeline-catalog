@@ -222,7 +222,7 @@ spec:
           name: ""
           resources: {}
 
-        - image: ghcr.io/jenkins-x/jx-boot:3.17.149
+        - image: ghcr.io/jenkins-x/jx-boot:3.17.152
           name: promote-jx-preview
           resources: {}
           script: |
