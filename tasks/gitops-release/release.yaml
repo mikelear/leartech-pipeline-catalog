@@ -213,7 +213,11 @@ spec:
             git config user.email "tekton-bot@${DOMAIN:-localhost}"
             git config user.name "tekton-bot"
             git checkout -q -B "release/${SVC}-${VERSION}"
-            sed -i -E "s#^( *image: *)[^ ]*\$#\1${image}#" "envs/${ENV}/${SVC}.yaml"
+            if [ -f "envs/${ENV}/${SVC}.yaml" ]; then
+              sed -i -E "s#^( *image: *)[^ ]*\$#\1${image}#" "envs/${ENV}/${SVC}.yaml"
+            else
+              echo "==> no envs/${ENV}/${SVC}.yaml in this gitops repo — the helmfile pin is the only place to write"
+            fi
             sed -i -E "s#^version: .*#version: \"${VERSION}\"#" "helmfiles/${ENV}/${SVC}.yaml"
             if git diff --quiet; then
               echo "==> ${SVC} ${VERSION} is already pinned; nothing to promote"
@@ -259,7 +263,7 @@ spec:
             |---|---|
             | image | \`${image}\` |
             | pin | \`helmfiles/${ENV}/${APP_NAME}.yaml\` version \`${VERSION}\` |
-            | manifest | \`envs/${ENV}/${APP_NAME}.yaml\` |
+            $( [ -f "/workspace/gitops/envs/${ENV}/${APP_NAME}.yaml" ] && printf '| manifest | `envs/%s/%s.yaml` |\n' "${ENV}" "${APP_NAME}" )
 
             Merging this pull request is the promote: the Deployment in \`${ENV}\` then runs the new image.
             MD
