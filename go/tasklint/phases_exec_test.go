@@ -203,6 +203,10 @@ func (h *phaseHarness) run(name string, extraEnv ...string) (string, int) {
 	cmd.Env = append([]string{
 		"PATH=" + h.bin + ":" + os.Getenv("PATH"),
 		"HOME=" + h.root,
+		// The cluster this harness stands in for has the end2end capability: the phase
+		// steps gate on CAPABILITIES, and without it every one of them reports skipped and
+		// the chain these tests are about never runs.
+		"CAPABILITIES=end2end",
 	}, extraEnv...)
 	out, err := cmd.CombinedOutput()
 	code := 0

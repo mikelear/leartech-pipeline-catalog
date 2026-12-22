@@ -95,6 +95,12 @@ spec:
           env:
           - name: HOME
             value: /tekton/home
+          - name: CAPABILITIES
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: CAPABILITIES
+                optional: true
           - name: CLUSTER_ID
             valueFrom:
               configMapKeyRef:
@@ -702,6 +708,12 @@ spec:
           script: |
             #!/bin/sh
             set -eu
+            caps=" ${CAPABILITIES:-} "
+            case "$caps" in
+              *" end2end "*) ;;
+              *) echo 'skipped: end2end — this cluster has no preview world to drive a suite against (CAPABILITIES in sp-cluster-profile does not list end2end)'
+                 exit 0 ;;
+            esac
             e2e contract -dir . -check-name web
 
         - image: ghcr.io/mikelear/leartech-checkers:0.67.9
@@ -721,6 +733,12 @@ spec:
           script: |
             #!/bin/bash
             set -eo pipefail
+            caps=" ${CAPABILITIES:-} "
+            case "$caps" in
+              *" end2end "*) ;;
+              *) echo 'skipped: end2end — this cluster has no preview world to drive a suite against (CAPABILITIES in sp-cluster-profile does not list end2end)'
+                 exit 0 ;;
+            esac
             caps=" ${CAPABILITIES:-} "
             case "$caps" in
               *" end2end "*) ;;
@@ -923,6 +941,12 @@ spec:
           script: |
             #!/bin/bash
             set -eo pipefail
+            caps=" ${CAPABILITIES:-} "
+            case "$caps" in
+              *" end2end "*) ;;
+              *) echo 'skipped: end2end — this cluster has no preview world to drive a suite against (CAPABILITIES in sp-cluster-profile does not list end2end)'
+                 exit 0 ;;
+            esac
             export PATH="/workspace/bin:$PATH"
             [ -f .jx/variables.sh ] && source .jx/variables.sh
             for f in env env.contract env.await env.run; do
@@ -1063,6 +1087,12 @@ spec:
           script: |
             #!/bin/bash
             set -eo pipefail
+            caps=" ${CAPABILITIES:-} "
+            case "$caps" in
+              *" end2end "*) ;;
+              *) echo 'skipped: end2end — this cluster has no preview world to drive a suite against (CAPABILITIES in sp-cluster-profile does not list end2end)'
+                 exit 0 ;;
+            esac
             export PATH="/workspace/bin:$PATH"
             [ -f .jx/variables.sh ] && source .jx/variables.sh
             for f in env env.contract env.await env.run; do
@@ -1515,6 +1545,12 @@ spec:
           script: |
             #!/bin/bash
             set -eo pipefail
+            caps=" ${CAPABILITIES:-} "
+            case "$caps" in
+              *" end2end "*) ;;
+              *) echo 'skipped: end2end — this cluster has no preview world to drive a suite against (CAPABILITIES in sp-cluster-profile does not list end2end)'
+                 exit 0 ;;
+            esac
             export PATH="/workspace/bin:$PATH"
             [ -f .jx/variables.sh ] && source .jx/variables.sh
             for f in env env.contract env.await env.run; do
@@ -1641,6 +1677,12 @@ spec:
           script: |
             #!/bin/bash
             set -eo pipefail
+            caps=" ${CAPABILITIES:-} "
+            case "$caps" in
+              *" end2end "*) ;;
+              *) echo 'skipped: end2end — this cluster has no preview world to drive a suite against (CAPABILITIES in sp-cluster-profile does not list end2end)'
+                 exit 0 ;;
+            esac
             export PATH="/workspace/bin:$PATH"
             [ -f .jx/variables.sh ] && source .jx/variables.sh
             for f in env env.contract env.await env.run; do
