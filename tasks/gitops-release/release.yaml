@@ -128,7 +128,13 @@ spec:
             env="${GITOPS_ENV:-staging}"
             url=$(printf '%s' "$repo" | sed "s#^https://#https://x-access-token:${GIT_TOKEN}@#")
             git clone -q --depth 1 "$url" /workspace/gitops
-            cur=$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\}.*/\1/p' "/workspace/gitops/helmfiles/${env}/${svc}.yaml" 2>/dev/null | head -1)
+            pinfile="/workspace/gitops/helmfiles/${env}/${svc}.yaml"
+            if [ ! -f "$pinfile" ]; then
+              echo "FAIL: ${repo} has no helmfiles/${env}/${svc}.yaml — this repo is not deployed there, so there is no pin to bump and nowhere to promote to" >&2
+              ls "/workspace/gitops/helmfiles/${env}" 2>&1 | head -20 >&2 || true
+              exit 1
+            fi
+            cur=$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\}.*/\1/p' "$pinfile" | head -1)
             echo "==> the pin in ${repo} helmfiles/${env}/${svc}.yaml is: ${cur:-none}"
             if printf '%s' "$cur" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
               new=$(printf '%s' "$cur" | awk -F. '{printf "%d.%d.%d", $1, $2, $3+1}')
