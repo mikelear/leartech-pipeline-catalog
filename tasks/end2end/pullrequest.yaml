@@ -1021,7 +1021,11 @@ spec:
             # "FORGE_API_URL or PULL_NUMBER unset; skipping PR comment" and the PR shows a
             # red check with no explanation of why the preview never came up.
             - name: FORGE_API_URL
-              value: http://leartech-ship-proven-umbrella-leartech-forge-api.ship-proven.svc:8080
+              valueFrom:
+                configMapKeyRef:
+                  name: sp-cluster-profile
+                  key: FORGE_API_URL
+                  optional: true
             - name: LEARTECH_AUTH_SERVER_URL
               valueFrom:
                 configMapKeyRef:
@@ -1589,7 +1593,11 @@ spec:
             # gate still went green, so the end2end comment was not posted.
             # proven-by: end2end-runner/phases_test.sh
             - name: FORGE_API_URL
-              value: http://leartech-ship-proven-umbrella-leartech-forge-api.ship-proven.svc:8080
+              valueFrom:
+                configMapKeyRef:
+                  name: sp-cluster-profile
+                  key: FORGE_API_URL
+                  optional: true
             - name: LEARTECH_AUTH_SERVER_URL
               valueFrom:
                 configMapKeyRef:

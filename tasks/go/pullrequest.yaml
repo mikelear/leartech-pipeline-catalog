@@ -155,7 +155,11 @@ spec:
                 key: password
                 optional: true
           - name: FORGE_API_URL
-            value: http://leartech-ship-proven-umbrella-leartech-forge-api.ship-proven.svc:8080
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: FORGE_API_URL
+                optional: true
           - name: LEARTECH_AUTH_SERVER_URL
             valueFrom:
               configMapKeyRef:
@@ -285,7 +289,11 @@ spec:
                 key: JX_CHART_REPOSITORY
                 optional: true
           - name: FORGE_API_URL
-            value: http://leartech-ship-proven-umbrella-leartech-forge-api.ship-proven.svc:8080
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: FORGE_API_URL
+                optional: true
           - name: LEARTECH_AUTH_SERVER_URL
             valueFrom:
               configMapKeyRef:
