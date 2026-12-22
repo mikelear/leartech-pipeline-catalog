@@ -251,7 +251,11 @@ func TestClusterValues_ProfileWinsOverJxClusterConfig(t *testing.T) {
 	serviceAccountNamespacePath = f
 	clusterLookup = func(ns, cm, key string) string { return cluster[ns+"/"+cm+"/"+key] }
 	defer func() { serviceAccountNamespacePath, clusterLookup = origPath, origLookup }()
-	t.Setenv("DOCKER_REGISTRY", "")
+	// A pipeline pod sets these (CLUSTER_ID reaches every step from the TaskRun), and the
+	// environment wins over the cluster: clear them so the ConfigMap is what is being tested.
+	for _, ck := range clusterKeys {
+		t.Setenv(ck.name, "")
+	}
 
 	got := clusterValues("jx")
 	if got["DOCKER_REGISTRY"] != "us-east1-docker.pkg.dev" {
