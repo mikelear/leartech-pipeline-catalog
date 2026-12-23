@@ -201,7 +201,7 @@ spec:
               --destination="$PUSH_CONTAINER_REGISTRY/$DOCKER_REGISTRY_ORG/$APP_NAME:$VERSION"
         # 2b. THE CHART. The gitops helmfile entry deploys the SERVICE's chart, not the image, so
         # a release that does not publish one leaves the Deployment on its previous version.
-        - image: ghcr.io/jenkins-x/jx-boot:3.17.152
+        - image: ghcr.io/jenkins-x/jx-boot:3.17.153
           name: chart-publish
           resources: {}
           script: |
