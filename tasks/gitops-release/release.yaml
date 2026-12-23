@@ -85,6 +85,12 @@ spec:
                 name: sp-cluster-profile
                 key: CHART_REPOSITORY
                 optional: true
+          - name: CLUSTER_ID
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: CLUSTER_ID
+                optional: true
           - name: GIT_TOKEN
             valueFrom:
               secretKeyRef:
@@ -260,7 +266,34 @@ spec:
             git config user.email "tekton-bot@${DOMAIN:-localhost}"
             git config user.name "tekton-bot"
             git checkout -q -B "release/${SVC}-${VERSION}"
-            if [ -f "envs/${ENV}/${SVC}.yaml" ]; then
+            # THE MANIFEST. Rendered from the service's own CHART when it has one: the chart is
+            # the single source of the Deployment, the Service, the HTTPRoute and the DSN's
+            # ExternalSecret, so a service's route is written once (at registration) and a
+            # release only changes the image tag. A repo with no chart still has its manifest
+            # sed-ed, which is the pre-chart shape.
+            chart_dir="/workspace/source/charts/${SVC}"
+            if [ -f "${chart_dir}/Chart.yaml" ] && command -v helm >/dev/null 2>&1; then
+              yq e '.values // {}' "helmfiles/${ENV}/${SVC}.yaml" > /tmp/service-values.yaml
+              dbname=$(printf '%s' "${SVC}" | tr '-' '_')
+              db_args=()
+              if [ "$(yq e '.database.enabled // false' /tmp/service-values.yaml)" = "true" ]; then
+                db_args=(--set database.name="${dbname}" --set database.secretName="${SVC}-db"
+                         --set database.externalSecret.storeRef=leartech-secrets
+                         --set database.externalSecret.remoteKey="${SVC}-database-url"
+                         --set migrations.enabled=true)
+              fi
+              helm template "${SVC}" "${chart_dir}" \
+                -f /tmp/service-values.yaml \
+                --set "image.repository=${PUSH_CONTAINER_REGISTRY}/${DOCKER_REGISTRY_ORG}/${SVC}" \
+                --set "image.tag=${VERSION}" \
+                --set "config.cluster=${CLUSTER_ID:-}" \
+                --set "auth.issuer=${AUTH_SERVER_URL}" \
+                --set "auth.audience=leartech-${SVC}" \
+                --set "jxRequirements.ingress.domain=${DOMAIN}" \
+                --set "jxRequirements.ingress.namespaceSubDomain=." \
+                "${db_args[@]}" > "envs/${ENV}/${SVC}.yaml"
+              echo "==> rendered envs/${ENV}/${SVC}.yaml from charts/${SVC} at ${VERSION}"
+            elif [ -f "envs/${ENV}/${SVC}.yaml" ]; then
               sed -i -E "s#^( *image: *)[^ ]*\$#\1${image}#" "envs/${ENV}/${SVC}.yaml"
             else
               echo "==> no envs/${ENV}/${SVC}.yaml in this gitops repo — the helmfile pin is the only place to write"
