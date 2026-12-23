@@ -79,6 +79,12 @@ spec:
                 name: sp-cluster-profile
                 key: FORGE_API_URL
                 optional: true
+          - name: CHART_REPOSITORY
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: CHART_REPOSITORY
+                optional: true
           - name: GIT_TOKEN
             valueFrom:
               secretKeyRef:
@@ -136,11 +142,16 @@ spec:
             fi
             cur=$(sed -n 's/^version: *"\{0,1\}\([^"]*\)"\{0,1\}.*/\1/p' "$pinfile" | head -1)
             echo "==> the pin in ${repo} helmfiles/${env}/${svc}.yaml is: ${cur:-none}"
-            if printf '%s' "$cur" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
-              new=$(printf '%s' "$cur" | awk -F. '{printf "%d.%d.%d", $1, $2, $3+1}')
-            else
-              new=0.1.0
-            fi
+            case "$cur" in
+              0.0.0|"") new=0.1.0 ;;
+              *)
+                if printf '%s' "$cur" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+                  new=$(printf '%s' "$cur" | awk -F. '{printf "%d.%d.%d", $1, $2, $3+1}')
+                else
+                  new=0.1.0
+                fi
+                ;;
+            esac
             echo "$new" > /workspace/version
             {
               echo "SVC=${svc}"
@@ -188,6 +199,42 @@ spec:
               --dockerfile="${DOCKERFILE_PATH:-Dockerfile}" \
               --build-arg VERSION="$VERSION" \
               --destination="$PUSH_CONTAINER_REGISTRY/$DOCKER_REGISTRY_ORG/$APP_NAME:$VERSION"
+        # 2b. THE CHART. The gitops helmfile entry deploys the SERVICE's chart, not the image, so
+        # a release that does not publish one leaves the Deployment on its previous version.
+        - image: ghcr.io/jenkins-x/jx-boot:3.17.152
+          name: chart-publish
+          resources: {}
+          script: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            source .jx/variables.sh
+            chart="charts/${APP_NAME}"
+            if [ ! -f "${chart}/Chart.yaml" ]; then
+              echo "==> no ${chart}/Chart.yaml in this repo; deploying the image alone"
+              exit 0
+            fi
+            if [ -z "${CHART_REPOSITORY:-}" ]; then
+              echo "FAIL: CHART_REPOSITORY is empty — sp-cluster-profile in this namespace does not carry it, so the chart has no destination" >&2
+              exit 1
+            fi
+            yq e -i ".version = \"${VERSION}\"" "${chart}/Chart.yaml"
+            yq e -i ".appVersion = \"${VERSION}\"" "${chart}/Chart.yaml"
+            if [ -f "${chart}/values.yaml" ]; then
+              yq e -i ".image.repository = \"${PUSH_CONTAINER_REGISTRY}/${DOCKER_REGISTRY_ORG}/${APP_NAME}\"" "${chart}/values.yaml"
+              yq e -i ".image.tag = \"${VERSION}\"" "${chart}/values.yaml"
+            fi
+            reg=${CHART_REPOSITORY%%/*}
+            tok=$(curl -fsS -H 'Metadata-Flavor: Google' \
+              "http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token" \
+              | sed -n 's/.*"access_token": *"\([^"]*\)".*/\1/p')
+            if [ -z "$tok" ]; then
+              echo "FAIL: no GCP access token from the metadata server — the pods on this cluster have no workload identity, so helm cannot log in to ${reg}" >&2
+              exit 1
+            fi
+            printf '%s' "$tok" | helm registry login -u oauth2accesstoken --password-stdin "$reg"
+            helm package "${chart}" -d /workspace/chartdist
+            helm push "/workspace/chartdist/${APP_NAME}-${VERSION}.tgz" "oci://${CHART_REPOSITORY}"
+            echo "==> published oci://${CHART_REPOSITORY}/${APP_NAME}:${VERSION}"
         # 3. THE PROMOTE. The pin in the helmfile and the image tag in the manifest are the same
         # string on purpose: deploy-health compares them. forge-api's ensurePR adopts an open
         # pull request for the same head, so a retried release reuses it instead of failing.

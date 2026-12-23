@@ -67,6 +67,32 @@ if grep -q 'issues/\${num}/comments' "$task"; then ok "the announce comments on 
 if grep -q 'helmfiles/\${env}/\${svc}.yaml' "$task"; then ok "the pin is read from the gitops helmfile"; else bad "the version is not read from the gitops pin"; fi
 if grep -q 'new=0.1.0' "$task"; then ok "a non-release pin yields 0.1.0"; else bad "no 0.1.0 floor"; fi
 
+# 6b. the CHART is published: the gitops helmfile entry deploys the chart, so a release that
+#     pushes only the image leaves the Deployment on its previous version. Measured on
+#     customer17 (demo-rates 0.0.1): the images drained, the promote PR merged, Argo synced, and
+#     the namespace still had no Deployment — nothing had ever pushed the chart.
+if grep -q 'helm push' "$task" && grep -q 'helm package' "$task"; then
+  ok "the release publishes the service's chart"
+else
+  bad "no chart publish: the gitops entry deploys a chart, so the Deployment would never move"
+fi
+if grep -q 'CHART_REPOSITORY' "$task" && grep -q 'key: CHART_REPOSITORY' "$task"; then
+  ok "the chart destination comes from the profile"
+else
+  bad "the chart destination is not read from sp-cluster-profile"
+fi
+if grep -q 'image.tag' "$task" && grep -q 'appVersion' "$task"; then
+  ok "the packaged chart is stamped with the version and the image"
+else
+  bad "the chart is packaged without version/appVersion/image stamping"
+fi
+# a pin of 0.0.0 is "never released yet" — the first release is 0.1.0, not 0.0.1
+if grep -q '0.0.0|"") new=0.1.0' "$task"; then
+  ok "a 0.0.0 pin yields 0.1.0"
+else
+  bad "a 0.0.0 pin would yield 0.0.1 — the placeholder is not a release version"
+fi
+
 # 7. every embedded script parses. The pipeline cannot tell a broken script from a red build.
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

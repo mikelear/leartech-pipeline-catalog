@@ -18,7 +18,7 @@
 0 38 tasks/end2end-ui/pullrequest.yaml
 0 111 tasks/end2end/pullrequest.yaml
 0 3 tasks/gitops-cluster/pullrequest.yaml
-4 22 tasks/gitops-release/release.yaml
+4 27 tasks/gitops-release/release.yaml
 0 6 tasks/go-lint/pullrequest.yaml
 0 3 tasks/go-no-promote/release.yaml
 0 4 tasks/go-platform-promote/release.yaml
