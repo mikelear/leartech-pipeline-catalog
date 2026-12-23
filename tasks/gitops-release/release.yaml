@@ -180,6 +180,32 @@ spec:
             #!/bin/sh
             set -eu
             spvariables -version "$(cat /workspace/version)"
+        # 1b. NODE DEPENDENCIES: the Angular Dockerfile builds from node_modules in its context.
+        - image: node:26-alpine
+          name: build-npm-install
+          resources:
+            requests:
+              cpu: 500m
+              memory: 1Gi
+          script: |
+            #!/bin/sh
+            set +e
+            (
+            set -e
+            if [ ! -f package.json ]; then
+              echo '==> no package.json in this repo; nothing to install'
+              exit 0
+            fi
+            apk add --no-cache git
+            npm ci --legacy-peer-deps || npm install --legacy-peer-deps
+            ) > /workspace/.ng-build.log 2>&1
+            rc=$?
+            set -e
+            tail -n 60 /workspace/.ng-build.log
+            if [ "$rc" -ne 0 ]; then
+              echo "FAIL: npm install exited $rc — the image build cannot run" >&2
+              exit "$rc"
+            fi
         # 2. THE IMAGE. The credential is the pod's own (workload identity); a cluster that
         # instead mounts a docker config at /tekton/creds gets it copied in.
         - image: gcr.io/kaniko-project/executor:v1.24.0-debug
