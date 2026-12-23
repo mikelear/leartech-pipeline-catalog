@@ -73,6 +73,12 @@ spec:
                 name: sp-cluster-profile
                 key: AUTH_SERVER_URL
                 optional: true
+          - name: SYSTEMS_AUTH_SERVER_URL
+            valueFrom:
+              configMapKeyRef:
+                name: sp-cluster-profile
+                key: SYSTEMS_AUTH_SERVER_URL
+                optional: true
           - name: FORGE_API_URL
             valueFrom:
               configMapKeyRef:
@@ -274,6 +280,14 @@ spec:
             chart_dir="/workspace/source/charts/${SVC}"
             if [ -f "${chart_dir}/Chart.yaml" ] && command -v helm >/dev/null 2>&1; then
               yq e '.values // {}' "helmfiles/${ENV}/${SVC}.yaml" > /tmp/service-values.yaml
+              # WHICH HYDRA THIS SERVICE TRUSTS. The helmfile entry may name it (`auth.issuer`) —
+              # a Plan-built service names the customer's SYSTEMS plane (SYSTEMS_AUTH_SERVER_URL,
+              # sp-plan-infra's own Hydra, the world its database lives in); anything else
+              # defaults to the platform plane.
+              issuer=$(yq e '.auth.issuer // ""' /tmp/service-values.yaml)
+              [ -n "$issuer" ] || issuer="${AUTH_SERVER_URL}"
+              audience=$(yq e '.auth.audience // ""' /tmp/service-values.yaml)
+              [ -n "$audience" ] || audience="leartech-${SVC}"
               dbname=$(printf '%s' "${SVC}" | tr '-' '_')
               db_args=()
               if [ "$(yq e '.database.enabled // false' /tmp/service-values.yaml)" = "true" ]; then
@@ -287,8 +301,8 @@ spec:
                 --set "image.repository=${PUSH_CONTAINER_REGISTRY}/${DOCKER_REGISTRY_ORG}/${SVC}" \
                 --set "image.tag=${VERSION}" \
                 --set "config.cluster=${CLUSTER_ID:-}" \
-                --set "auth.issuer=${AUTH_SERVER_URL}" \
-                --set "auth.audience=leartech-${SVC}" \
+                --set "auth.issuer=${issuer}" \
+                --set "auth.audience=${audience}" \
                 --set "jxRequirements.ingress.domain=${DOMAIN}" \
                 --set "jxRequirements.ingress.namespaceSubDomain=." \
                 "${db_args[@]}" > "envs/${ENV}/${SVC}.yaml"
