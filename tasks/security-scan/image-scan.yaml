@@ -39,6 +39,30 @@ spec:
                   name: ai-review-cluster-config
                   key: CLUSTER_ID
                   optional: true
+            - name: FORGE_API_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: sp-cluster-profile
+                  key: FORGE_API_URL
+                  optional: true
+            - name: LEARTECH_AUTH_SERVER_URL
+              valueFrom:
+                configMapKeyRef:
+                  name: sp-cluster-profile
+                  key: AUTH_SERVER_URL
+                  optional: true
+            - name: LEARTECH_AUTH_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-prpost-oauth
+                  key: CLIENT_ID
+                  optional: true
+            - name: LEARTECH_AUTH_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: catalog-prpost-oauth
+                  key: CLIENT_SECRET
+                  optional: true
           script: |
             #!/bin/bash
             /app/image-scan.sh \
