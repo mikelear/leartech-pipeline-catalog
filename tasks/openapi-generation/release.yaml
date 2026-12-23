@@ -44,13 +44,13 @@ spec:
           - name: CLUSTER_ID
             valueFrom:
               configMapKeyRef:
-                name: jx-cluster-config
+                name: sp-cluster-profile
                 key: CLUSTER_ID
                 optional: true
           - name: OPENAPI_PUBLISHER
             valueFrom:
               configMapKeyRef:
-                name: jx-cluster-config
+                name: sp-cluster-profile
                 key: OPENAPI_PUBLISHER
                 optional: true
           envFrom:
@@ -74,37 +74,37 @@ spec:
           - name: DOCKER_REGISTRY
             valueFrom:
               configMapKeyRef:
-                name: jx-cluster-config
+                name: sp-cluster-profile
                 key: DOCKER_REGISTRY
                 optional: true
           - name: DOCKER_REGISTRY_ORG
             valueFrom:
               configMapKeyRef:
-                name: jx-cluster-config
+                name: sp-cluster-profile
                 key: DOCKER_REGISTRY_ORG
                 optional: true
           - name: PUSH_CONTAINER_REGISTRY
             valueFrom:
               configMapKeyRef:
-                name: jx-cluster-config
+                name: sp-cluster-profile
                 key: PUSH_CONTAINER_REGISTRY
                 optional: true
           - name: KANIKO_FLAGS
             valueFrom:
               configMapKeyRef:
-                name: jx-cluster-config
+                name: sp-cluster-profile
                 key: KANIKO_FLAGS
                 optional: true
           - name: DOMAIN
             valueFrom:
               configMapKeyRef:
-                name: jx-cluster-config
+                name: sp-cluster-profile
                 key: DOMAIN
                 optional: true
           - name: CLUSTER_ID
             valueFrom:
               configMapKeyRef:
-                name: jx-cluster-config
+                name: sp-cluster-profile
                 key: CLUSTER_ID
                 optional: true
           - name: JX_DOCKER_REGISTRY

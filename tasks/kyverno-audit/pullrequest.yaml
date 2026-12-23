@@ -142,7 +142,7 @@ spec:
           - name: CLUSTER_ID
             valueFrom:
               configMapKeyRef:
-                name: jx-cluster-config
+                name: sp-cluster-profile
                 key: CLUSTER_ID
                 optional: true
           - name: GIT_TOKEN
