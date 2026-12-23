@@ -103,7 +103,7 @@ spec:
         # The catalog's tools, from the pinned image: fetching prpost from
         # raw.githubusercontent made the poster a different artefact from the merged one
         # for up to five minutes (that CDN serves cache-control: max-age=300).
-        - image: ghcr.io/mikelear/leartech-checkers:0.67.20
+        - image: ghcr.io/mikelear/leartech-checkers:0.67.21
           name: provide-catalog-tools
           resources: {}
           script: |
@@ -115,7 +115,7 @@ spec:
             chmod +x /workspace/bin/prpost
             test -x /workspace/bin/prpost
             echo "==> provided /workspace/bin/prpost"
-        - image: ghcr.io/mikelear/leartech-checkers:0.67.20
+        - image: ghcr.io/mikelear/leartech-checkers:0.67.21
           name: sp-variables
           resources: {}
           env:
