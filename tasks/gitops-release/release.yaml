@@ -173,7 +173,7 @@ spec:
               echo "GITOPS_HOST=$(printf '%s' "$repo" | sed -E 's#^https://([^/]+)/.*#\1#')"
             } > /workspace/release.env
             echo "==> next version: ${new}"
-        - image: ghcr.io/mikelear/leartech-checkers:0.67.33
+        - image: ghcr.io/mikelear/leartech-checkers:0.67.34
           name: sp-variables
           resources: {}
           script: |
