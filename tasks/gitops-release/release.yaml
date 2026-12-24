@@ -131,7 +131,7 @@ spec:
           resources: {}
         # 1. THE VERSION, read from the gitops helmfile's pin for this service. A service that
         # has not released yet carries the chart default there, which is not a release version.
-        - image: ghcr.io/jenkins-x/jx-boot:3.17.153
+        - image: ghcr.io/jenkins-x/jx-boot:3.17.155
           name: next-version
           resources: {}
           script: |
@@ -246,7 +246,7 @@ spec:
               --destination="$PUSH_CONTAINER_REGISTRY/$DOCKER_REGISTRY_ORG/$APP_NAME:$VERSION"
         # 2b. THE CHART. The gitops helmfile entry deploys the SERVICE's chart, not the image, so
         # a release that does not publish one leaves the Deployment on its previous version.
-        - image: ghcr.io/jenkins-x/jx-boot:3.17.153
+        - image: ghcr.io/jenkins-x/jx-boot:3.17.155
           name: chart-publish
           resources: {}
           script: |
@@ -283,7 +283,7 @@ spec:
         # 3. THE PROMOTE. The pin in the helmfile and the image tag in the manifest are the same
         # string on purpose: deploy-health compares them. forge-api's ensurePR adopts an open
         # pull request for the same head, so a retried release reuses it instead of failing.
-        - image: ghcr.io/jenkins-x/jx-boot:3.17.153
+        - image: ghcr.io/jenkins-x/jx-boot:3.17.155
           name: promote
           resources: {}
           script: |
@@ -372,7 +372,7 @@ spec:
             echo "$tok" > /workspace/forge_token
             echo "==> promote pull request: ${GITOPS_ORG}/gitops#${num}"
         # 4. THE ANNOUNCE. What the release wrote, on the pull request whose merge is the promote.
-        - image: ghcr.io/jenkins-x/jx-boot:3.17.153
+        - image: ghcr.io/jenkins-x/jx-boot:3.17.155
           name: announce
           resources: {}
           script: |
