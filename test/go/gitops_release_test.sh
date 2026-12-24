@@ -93,6 +93,16 @@ else
   bad "a 0.0.0 pin would yield 0.0.1 — the placeholder is not a release version"
 fi
 
+# 6c. the promote PUSH survives a re-run of the same version: the release branch may already
+#     exist on origin (an empty commit, or a second merge before the promote PR was merged), and
+#     a plain push is then a non-fast-forward rejection that fails the whole release (measured on
+#     customer17's demo-board 0.1.2).
+if grep -q 'git push -q --force origin "release/' "$task"; then
+  ok "a rejected promote push is retried --force"
+else
+  bad "the promote push is not retried --force: a re-run of the same version fails the release"
+fi
+
 # 7. every embedded script parses. The pipeline cannot tell a broken script from a red build.
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT

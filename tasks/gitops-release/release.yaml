@@ -356,7 +356,10 @@ spec:
               echo "==> ${SVC} ${VERSION} is already pinned; nothing to promote"
             else
               git -c commit.gpgsign=false commit -qam "${SVC} ${VERSION}: the release wrote this version"
-              git push -q origin "release/${SVC}-${VERSION}"
+              # the release branch may exist from an earlier run of this version: retry --force
+              # proven-by: gitops_release_test.sh
+              git push -q origin "release/${SVC}-${VERSION}" \
+                || git push -q --force origin "release/${SVC}-${VERSION}"
             fi
             tok=$(mint)
             if [ -z "$tok" ]; then
