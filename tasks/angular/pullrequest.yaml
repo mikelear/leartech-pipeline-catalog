@@ -112,6 +112,12 @@ spec:
                 name: forge-npm-token
                 key: token
                 optional: true
+          - name: NPM_REGISTRY
+            valueFrom:
+              secretKeyRef:
+                name: forge-npm-token
+                key: NPM_REGISTRY
+                optional: true
           script: |
             #!/bin/sh
             set +e
