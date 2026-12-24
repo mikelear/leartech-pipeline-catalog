@@ -187,6 +187,13 @@ spec:
             requests:
               cpu: 500m
               memory: 1Gi
+          env:
+          - name: NPM_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: forge-npm-token
+                key: token
+                optional: true
           script: |
             #!/bin/sh
             set +e
