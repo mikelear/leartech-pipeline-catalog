@@ -319,12 +319,14 @@ spec:
             chart_dir="/workspace/source/charts/${SVC}"
             if [ -f "${chart_dir}/Chart.yaml" ] && command -v helm >/dev/null 2>&1; then
               yq e '.values // {}' "helmfiles/${ENV}/${SVC}.yaml" > /tmp/service-values.yaml
-              # WHICH HYDRA THIS SERVICE TRUSTS. The helmfile entry may name it (`auth.issuer`) —
-              # a Plan-built service names the customer's SYSTEMS plane (SYSTEMS_AUTH_SERVER_URL,
-              # sp-plan-infra's own Hydra, the world its database lives in); anything else
-              # defaults to the platform plane.
+              # WHICH HYDRA THIS SERVICE TRUSTS. The helmfile entry may name it (`auth.issuer`);
+              # this repo is the customer's gitops, so a service released from it is a Plan-built
+              # service and the DEFAULT is the customer's SYSTEMS plane (SYSTEMS_AUTH_SERVER_URL,
+              # sp-plan-infra's own Hydra — the SPA the same Plan builds signs in there, so its
+              # token's issuer must be the one this API verifies). A cluster with no systems plane
+              # falls back to the platform one.
               issuer=$(yq e '.auth.issuer // ""' /tmp/service-values.yaml)
-              [ -n "$issuer" ] || issuer="${AUTH_SERVER_URL}"
+              [ -n "$issuer" ] || issuer="${SYSTEMS_AUTH_SERVER_URL:-$AUTH_SERVER_URL}"
               audience=$(yq e '.auth.audience // ""' /tmp/service-values.yaml)
               [ -n "$audience" ] || audience="leartech-${SVC}"
               dbname=$(printf '%s' "${SVC}" | tr '-' '_')

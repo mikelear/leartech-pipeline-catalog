@@ -103,6 +103,16 @@ else
   bad "the promote push is not retried --force: a re-run of the same version fails the release"
 fi
 
+# 6d. the DEFAULT issuer is the customer's SYSTEMS plane. A Plan's SPA signs in against
+#     sp-plan-infra's Hydra while the API used to default to the platform plane, so the token
+#     was minted by one issuer and verified against another (measured on customer17: demo-board
+#     authority hydra-sp-plan-infra vs demo-rates LEARTECH_AUTH_ISSUER hydra-sp-infra).
+if grep -q 'SYSTEMS_AUTH_SERVER_URL:-\$AUTH_SERVER_URL' "$task"; then
+  ok "the default issuer is SYSTEMS_AUTH_SERVER_URL (falls back to the platform plane)"
+else
+  bad "auth.issuer defaults to the platform plane: a Plan SPA on the systems Hydra gets 401"
+fi
+
 # 7. every embedded script parses. The pipeline cannot tell a broken script from a red build.
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
