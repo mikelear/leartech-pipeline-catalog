@@ -29,6 +29,23 @@ func TestDefaultNamespace_UsesTheRepositoryNotTheApp(t *testing.T) {
 	}
 }
 
+// The end2end task takes its namespace from `sppreview namespace` and its URL from `sppreview url`,
+// so the suite can only probe the namespace the deploy actually used. An explicit -namespace is
+// echoed unchanged by both; with no flag both resolve the same derived name.
+//
+// proven-by: TestNamespaceFor_IsTheOneTheURLDerivationUses
+func TestNamespaceFor_IsTheOneTheURLDerivationUses(t *testing.T) {
+	t.Setenv("REPO_OWNER", "it-test")
+	t.Setenv("REPO_NAME", "ship-proven-go-service")
+
+	if got := namespaceFor("", "app", "2"); got != "jx-it-test-ship-proven-go-service-pr-2" {
+		t.Errorf("namespaceFor(derived) = %q", got)
+	}
+	if got := namespaceFor("jx-explicit-pr-2", "app", "2"); got != "jx-explicit-pr-2" {
+		t.Errorf("namespaceFor(explicit) = %q, want the flag's value", got)
+	}
+}
+
 // A preview namespace holds the peer release's route as well as the app's, and the peer is not the
 // service under test. Taking the first host reported the peer's URL for a preview that was up on its
 // own — measured on the golden template, where the peer's route sorted first.

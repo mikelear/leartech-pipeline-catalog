@@ -755,8 +755,12 @@ spec:
             # override via stepTemplate.env.PREVIEW_HOST_PREFIX in their
             # .lighthouse/jenkins-x/end2end.yaml.
             : "${PREVIEW_HOST_PREFIX:=${APP_NAME}}"
-            export PREVIEW_URL="https://${PREVIEW_HOST_PREFIX}-${PREVIEW_HOST_BASE}"
-            export PREVIEW_NAMESPACE="jx-${REPO_OWNER}-${APP_NAME}-pr-${PULL_NUMBER}"
+            # The namespace and the URL come from sppreview — the same tool that deploys
+            # the preview (tasks/go/pullrequest.yaml). Two derivations of one fact drift:
+            # a suite that computes its own namespace can probe a namespace nobody
+            # deployed into and report on it.
+            export PREVIEW_NAMESPACE="$(sppreview namespace)"
+            export PREVIEW_URL="$(sppreview url -namespace "$PREVIEW_NAMESPACE" -app-name "$PREVIEW_HOST_PREFIX")"
 
             # ── PREVIEW_SERVICE_URL: the app's own Service, in the cluster ──
             #

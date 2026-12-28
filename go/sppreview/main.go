@@ -58,21 +58,20 @@ func main() {
 			os.Exit(1)
 		}
 	case "url":
-		url, err := resolveURL(*namespace, *appName, *pullNumber, *domain)
+		url, err := resolveURL(namespaceFor(*namespace, *appName, *pullNumber), *appName, *pullNumber, *domain)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "FAIL: %v\n", err)
 			os.Exit(1)
 		}
 		fmt.Println(url)
+	case "namespace":
+		fmt.Println(namespaceFor(*namespace, *appName, *pullNumber))
 	case "comment":
 		if *bodyPath == "" {
 			fmt.Fprintln(os.Stderr, "FAIL: comment needs -out: the body it writes is prpost's -body-file")
 			os.Exit(2)
 		}
-		ns := *namespace
-		if ns == "" {
-			ns = defaultNamespace(*appName, *pullNumber)
-		}
+		ns := namespaceFor(*namespace, *appName, *pullNumber)
 		url := ""
 		if *exitCode == 0 {
 			url, _ = resolveURL(ns, *appName, *pullNumber, *domain)
@@ -82,7 +81,7 @@ func main() {
 			os.Exit(1)
 		}
 	default:
-		fmt.Fprintf(os.Stderr, "sppreview: unknown command %q (want create, url, comment)\n", sub)
+		fmt.Fprintf(os.Stderr, "sppreview: unknown command %q (want create, url, namespace, comment)\n", sub)
 		os.Exit(2)
 	}
 }
@@ -252,6 +251,16 @@ func routeHost(routes []route, appName string) string {
 		}
 	}
 	return ""
+}
+
+// namespaceFor is the one namespace this tool deploys into and the one end2end probes: an explicit
+// -namespace wins, else the estate's derived name. Both commands print it from here so a PR's
+// preview and the suite run against it cannot name different namespaces.
+func namespaceFor(flagValue, appName, pullNumber string) string {
+	if flagValue != "" {
+		return flagValue
+	}
+	return defaultNamespace(appName, pullNumber)
 }
 
 // defaultNamespace names a preview after the REPOSITORY, which is what jx did and what the shape
