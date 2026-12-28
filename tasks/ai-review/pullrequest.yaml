@@ -21,7 +21,7 @@ spec:
         - image: uses:jenkins-x/jx3-pipeline-catalog/tasks/git-clone/git-clone-pr.yaml@versionStream
           name: ""
           resources: {}
-        - image: ghcr.io/mikelear/ai-review-worker:0.54.59
+        - image: ghcr.io/mikelear/ai-review-worker:0.56.15
           name: ai-review
           env:
             - name: GITHUB_TOKEN
@@ -92,45 +92,22 @@ spec:
                   name: ai-review-cluster-config
                   key: AI_FEEDBACK_REPO
                   optional: true
-            # Per-cluster toggle for the self-hosted (ollama) reviewer.
-            # Only clusters with an ML/GPU node pool run it. Set "true" in
-            # the ai-review-cluster-config ConfigMap on GPU clusters (az);
-            # leave "false"/unset elsewhere (gcp has no ai-inference GPU
-            # pool yet). Flip GCP's CM value to "true" when it gets ML
-            # nodes — no catalog change needed. `optional: true` so the
-            # key being absent defaults to disabled (handled in the script).
-            - name: OLLAMA_ENABLED
-              valueFrom:
-                configMapKeyRef:
-                  name: ai-review-cluster-config
-                  key: OLLAMA_ENABLED
-                  optional: true
-            # reviewer-v2 config (read by the Go `reviewer` entrypoint): the
-            # config-driven reviewer set, the aggregation strategy (mechanical|judge|
-            # both), and the judge model. Per-cluster via ai-review-cluster-config.
-            - name: REVIEWERS
-              valueFrom:
-                configMapKeyRef:
-                  name: ai-review-cluster-config
-                  key: REVIEWERS
-                  optional: true
+            # Who reviews, and who judges, is not configured here: the worker reads
+            # the panel off the gateway's catalogue (GET /v1/models — the rows the
+            # operator marked reviewer / judge). OLLAMA_ENABLED, REVIEWERS and
+            # JUDGE_MODEL are gone with it; a model the cluster cannot call is
+            # simply not advertised, so the panel IS what this cluster can serve.
             - name: AGGREGATION_STRATEGY
               valueFrom:
                 configMapKeyRef:
                   name: ai-review-cluster-config
                   key: AGGREGATION_STRATEGY
                   optional: true
-            - name: JUDGE_MODEL
-              valueFrom:
-                configMapKeyRef:
-                  name: ai-review-cluster-config
-                  key: JUDGE_MODEL
-                  optional: true
           script: |
             #!/bin/sh
             set -e
-            # Optional env vars (OLLAMA_ENABLED, the reviewer-v2 ConfigMap keys) may be
-            # unset — `set -u` would break the `[ -n "$VAR" ]` guards, so `set -e` only.
+            # Optional env vars (the ConfigMap keys) may be unset — `set -u` would
+            # break the `[ -n "$VAR" ]` guards, so `set -e` only.
             # Steps that are intentionally non-blocking use `|| true` (RAG, auto-capture).
             echo "AI Code Review for $REPO_OWNER/$REPO_NAME PR #$PULL_NUMBER"
 
@@ -208,10 +185,10 @@ spec:
             # Run the config-driven reviewer set + mechanical aggregate + optional
             # LLM judge — ONE Go entrypoint (reviewer-v2), all via the gateway,
             # metered, with structured JSON logs. Replaces the former per-provider
-            # shell blocks + collect loop + the Python aggregate. Which reviewers / strategy /
-            # judge come from ai-review-cluster-config (REVIEWERS / AGGREGATION_STRATEGY
-            # / JUDGE_MODEL); OLLAMA_ENABLED drops the self-hosted reviewer where
-            # there's no GPU. Writes the same post_review.py-compatible aggregate JSON.
+            # shell blocks + collect loop + the Python aggregate. The PANEL (which
+            # reviewers, which judge) is read off the gateway catalogue at run
+            # start; the strategy still comes from ai-review-cluster-config.
+            # Writes the same post_review.py-compatible aggregate JSON.
             reviewer \
               --diff /tmp/diff.txt \
               --system-prompt /tmp/prompt/system-prompt.txt \
