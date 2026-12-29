@@ -34,7 +34,7 @@ spec:
         - image: uses:jenkins-x/jx3-pipeline-catalog/tasks/git-clone/git-clone-pr.yaml@versionStream
           name: ""
           resources: {}
-        - image: ghcr.io/mikelear/leartech-checkers:0.67.53
+        - image: ghcr.io/mikelear/leartech-checkers:0.67.54
           name: sp-variables
           resources: {}
           env:
@@ -144,7 +144,7 @@ spec:
               exit "$rc"
             fi
           onError: continue
-        - image: ghcr.io/mikelear/leartech-checkers:0.67.53
+        - image: ghcr.io/mikelear/leartech-checkers:0.67.54
           name: report
           resources: {}
           env:
@@ -251,7 +251,7 @@ spec:
         # fail-closed: if the preview cannot deploy, the PR says so. It used to print
         # `skipped: preview — this cluster has no preview world` and exit 0, which made a
         # cluster that could not preview look like a cluster that chose not to.
-        - image: ghcr.io/mikelear/leartech-checkers:0.67.53
+        - image: ghcr.io/mikelear/leartech-checkers:0.67.54
           name: preview
           resources: {}
           env:
