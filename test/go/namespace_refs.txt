@@ -1,0 +1,34 @@
+# Task files that still name a cluster's namespace — the debt, named, shrinking only.
+#
+# Format: <path>|<why it is still hardcoded, and what replaces it>
+#
+# This file may only SHRINK. A line whose file no longer names a namespace must be DELETED
+# in the same PR (the test fails on a stale line), and a file that is not listed must not
+# gain one at all.
+#
+# A namespace is a fact about ONE cluster: the build cluster's staging world is jx-staging,
+# its Tempo is in jx-observability, its classifier in jx-staging, its ChromaDB in
+# ai-inference. A customer cluster has none of those names — its world is `staging` — so a
+# task that hardcodes one works on the build cluster and breaks silently on a customer,
+# inside a step whose error says nothing about a namespace.
+#
+# The fix is the data, not a spelling: every step that points at a Service should take the
+# namespace from the cluster's own profile (sp-cluster-profile) or from a chart value the
+# release sets. Added 2026-12-29, when the observer/forensics work reached a customer and
+# the build cluster's namespaces stopped being the only ones.
+
+# tasks/ai-review/pullrequest.yaml — CLASSIFIER_ENDPOINT and CHROMADB_ENDPOINT.
+# Both are in-cluster URLs whose namespace is the build cluster's. On a customer the
+# classifier and ChromaDB are wherever its own values put them (or absent), so the step
+# would time out on a name that does not resolve. Replacement: both URLs from the cluster
+# profile, like AI_GATEWAY_URL's ingress is from config.
+tasks/ai-review/pullrequest.yaml|classifier + chromadb endpoints name jx-staging / ai-inference
+
+# tasks/ai-review/feedback.yaml — the same ChromaDB URL as the review step above.
+tasks/ai-review/feedback.yaml|chromadb endpoint names ai-inference
+
+# tasks/qa-gate/pullrequest.yaml — HELMFILE_PATH (helmfiles/jx-staging/helmfile.yaml) and
+# WATCH_NAMESPACE (jx-staging). Both are the build cluster's world path: gate-cli reads
+# Arrival CRs in WATCH_NAMESPACE and diffs the world's helmfile. A customer's world is
+# `staging` in a different repo layout, so the path and the namespace are per-cluster data.
+tasks/qa-gate/pullrequest.yaml|HELMFILE_PATH + WATCH_NAMESPACE are the build cluster's world
