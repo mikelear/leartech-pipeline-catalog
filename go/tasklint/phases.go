@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -19,7 +20,11 @@ import (
 // unavailable" and probed a Service URL it had never resolved, and the failure read as a
 // broken preview rather than a container with no curl.
 var (
-	phaseRuntimeOK = []string{"leartech-checkers", "playwright-runner"}
+	// The images a phase may run in: the checkers image (the gates as pinned binaries), the
+	// playwright-runner the end2end-ui lane needs for its browsers, and leartech-testing —
+	// playwright-runner's base plus the checkers binaries plus kubectl, which is the image
+	// the pack runs in now that qa-pack executes it (leartech-dockerfiles).
+	phaseRuntimeOK = []string{"leartech-checkers", "playwright-runner", "leartech-testing"}
 	installsAtRun  = []string{"apt-get install", "apk add", "dl.k8s.io"}
 	// Phases that wait on a preview, and the tool each one must at least mention.
 	mustMention = map[string]string{
@@ -97,9 +102,9 @@ func runPhases(dir string) int {
 				fail++
 			}
 		}
-		if len(images) > 1 && !anyContains(images, "playwright-runner") {
-			note("%s: the phases run in %d different images (%s); one runtime means one set of tools",
-				f, len(images), strings.Join(sortedKeys(images), ", "))
+		if unknown := unknownRuntimes(images); len(unknown) > 0 {
+			note("%s: the phases run in %d different images, and %s carries no guarantee of the "+
+				"tools a phase needs", f, len(images), strings.Join(unknown, ", "))
 			fail++
 		} else {
 			fmt.Printf("  ok   %s: %d phase(s), all in %s\n", f, len(phases), strings.Join(sortedKeys(images), ", "))
@@ -195,6 +200,30 @@ func stepsOfFile(path string) ([]step, error) {
 		return nil, errs[0]
 	}
 	return steps, nil
+}
+
+// unknownRuntimes returns the phase images that are NOT a recognised runtime.
+// proven-by: TestPhasesAllowsThePackImageBesideTheCheckersImage
+// proven-by: TestPhasesRejectsAStrangerImageBesideTheCheckersImage
+//
+// Two recognised runtimes in one task is fine — leartech-testing is playwright-runner's base
+// plus the checkers binaries plus kubectl. A phase in an image that is neither is the bug
+// this check exists for.
+func unknownRuntimes(images map[string]bool) []string {
+	var out []string
+	for img := range images {
+		ok := false
+		for _, want := range phaseRuntimeOK {
+			if strings.Contains(img, want) {
+				ok = true
+			}
+		}
+		if !ok {
+			out = append(out, img)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func anyContains(set map[string]bool, needle string) bool {

@@ -1534,7 +1534,7 @@ spec:
             export PREVIEW_SERVICE_URL="$PREVIEW_SERVICE_URL"
             EOF
 
-        - image: ghcr.io/mikelear/leartech-checkers:0.67.58
+        - image: us-central1-docker.pkg.dev/product-first/oci/leartech-testing:0.56.16
           name: end2end-run
           resources: {}
           env:
@@ -1579,65 +1579,14 @@ spec:
             # proven-by: end2end-runner/phases_test.sh
             [ "$HAS_SCRIPT" = "1" ] || { echo "==> no end2end suite in this repo (declared); this phase is a no-op"; exit 0; }
 
-            # THE runner, one copy for every repo.
-            #
-            # end2end/run.sh existed in 14 repos as five different programs —
-            # the same runner at five different ages, with no repo-specific
-            # logic among the differences. Two fixes made in one afternoon
-            # reached four repos and six repos, and the gap is where bugs
-            # live: a failing check reporting only its last three lines, so
-            # the diagnosis it had written was discarded, sat in all fourteen
-            # for months.
-            #
-            # Inlined rather than fetched so a run does not depend on
-            # raw.githubusercontent, and byte-identical to end2end-runner/run.sh
-            # in this repo — end2end-runner/inlined_test.sh fails if they
-            # drift, because a stale copy here is a runner that passes its own
-            # tests and behaves differently in the pipeline.
-            #
-            # The repo's own end2end/run.sh is no longer executed. If one
-            # exists and differs, that is reported below rather than silently
-            # ignored, because a repo may have customised it.
-            cat > /workspace/source/leartech-end2end-run.sh <<'LEARTECH_RUNNER'
-            #!/usr/bin/env bash
-            # THE end2end runner. One copy, for every repo.
-            #
-            # The runner's logic — what an exit code MEANS (pass / skip-77 / fail), the
-            # name stripping, the log tails, the empty/skip/green matrix, the doc-fragment
-            # metadata — lives in go/e2erun, pinned by its Go tests. This script is the
-            # executor seam: it resolves the binary (built into the leartech-checkers
-            # image; /workspace/bin on the pipeline) and runs it against the repo's pack
-            # directory. The verdict rules are tested once, in Go, not re-implemented here.
-            set -eo pipefail
-            SCRIPT_DIR="$(cd "${1:-end2end}" && pwd)"
-            cd "$SCRIPT_DIR/.."
-
-            echo "[end2end] preview=${PREVIEW_URL:-<unset>} ns=${PREVIEW_NAMESPACE:-<unset>} pr=${PULL_NUMBER:-<unset>}"
-
-            BIN="$(command -v e2erun || true)"
-            [ -z "$BIN" ] && [ -x /workspace/bin/e2erun ] && BIN=/workspace/bin/e2erun
-            if [ -z "$BIN" ]; then
-              echo "FAIL: e2erun not found (PATH or /workspace/bin). The checkers image ships it; the pipeline's provide-e2erun step stages it." >&2
-              exit 127
-            fi
-
-            exec "$BIN" "$SCRIPT_DIR"
-            LEARTECH_RUNNER
-            chmod +x /workspace/source/leartech-end2end-run.sh
-
             if [ -f end2end/run.sh ]; then
-              if diff -q end2end/run.sh /workspace/source/leartech-end2end-run.sh >/dev/null 2>&1; then
-                echo "==> this repo's end2end/run.sh matches the shared runner"
-              else
-                echo "==> NOTE: this repo's end2end/run.sh differs from the shared runner and is"
-                echo "    NOT being used. If it carries customisation, say so on the PR; otherwise"
-                echo "    delete it — it is one of the five generations this step replaces."
-              fi
+              echo "==> NOTE: this repo carries end2end/run.sh; the shared runner (qa-pack in"
+              echo "    leartech-testing) is what runs the pack, not that file."
             fi
 
             SCRIPT_EXIT=0
-            bash /workspace/source/leartech-end2end-run.sh end2end || SCRIPT_EXIT=$?
-            echo "==> end2end/run.sh exited with $SCRIPT_EXIT"
+            qa-pack run --pack end2end --url "${PREVIEW_URL}" || SCRIPT_EXIT=$?
+            echo "==> end2end pack exited with $SCRIPT_EXIT"
 
 
             cat > /workspace/.end2end/env.run <<EOF

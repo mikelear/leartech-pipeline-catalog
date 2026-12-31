@@ -7,100 +7,84 @@ import (
 	"strings"
 )
 
-// The inlined end2end runner must equal run.sh, and must be well-formed YAML while it does.
+// THE end2end TASK RUNS THE PACK THROUGH leartech-testing, NOT A COPY OF THE RUNNER.
 //
-// Inlining is deliberate: fetching the runner over raw.githubusercontent would put every
-// end2end run in the estate behind GitHub's availability. The cost of that choice is drift,
-// and this is what pays it — otherwise the pipeline executes a runner that passes none of
-// run_test.sh.
+// This check used to assert that a heredoc inlined into tasks/end2end/pullrequest.yaml
+// equalled end2end-runner/run.sh. Both halves of that are gone: the pack is executed by
+// `qa-pack` in the leartech-testing image (leartech-dockerfiles), and the observer's
+// dispatched Job calls the same entrypoint — one execution for preview and staging
+// instead of two copies kept equal by a test.
 //
-// STRUCTURE IS CHECKED AS WELL AS CONTENT. Every line of a YAML literal block has to carry
-// the block's indentation, INCLUDING the line the closing heredoc marker sits on. Getting
-// that wrong emits a marker at column 0, ends the scalar early, and leaves the task
-// unparseable — which a content-only comparison reports as identical.
+// What still has to be true, and is what this checks now:
 //
-// proven-by: TestInlinedRunnerMatchesRunSH
+//  1. the end2end-run step runs `qa-pack run --pack end2end --url <url>` — the target URL
+//     is an ARGUMENT because a PR preview's URL is known only to the thing that created
+//     the preview, never derived by the image;
+//  2. its image is leartech-testing, the image that carries qa-pack (a step pointed at an
+//     image without the binary would fail at run time in every consumer's PR);
+//  3. the inlined LEARTECH_RUNNER heredoc is GONE. If it comes back, the pack is being
+//     executed twice again and the drift this check existed for returns.
+//
+// proven-by: TestTaskRunsThePackThroughQAPack
 func runInlined(dir string) int {
-	fmt.Println("=== the inlined end2end runner matches run.sh ===")
+	fmt.Println("=== the end2end task runs the pack through qa-pack (no inlined runner) ===")
 
 	taskPath := filepath.Join(dir, "tasks/end2end/pullrequest.yaml")
-	runPath := filepath.Join(dir, "end2end-runner/run.sh")
-
-	task, err := os.ReadFile(taskPath) // #nosec G304 -- the operator names the tree
+	raw, err := os.ReadFile(taskPath) // #nosec G304 -- the operator names the tree
 	if err != nil {
 		note("%s: %v", taskPath, err)
 		return 1
 	}
-	want, err := os.ReadFile(runPath) // #nosec G304 -- the operator names the tree
-	if err != nil {
-		note("%s: %v", runPath, err)
+	body := string(raw)
+
+	if strings.Contains(body, "<<'LEARTECH_RUNNER'") {
+		note("the LEARTECH_RUNNER heredoc is back in %s: the end2end pack is being executed "+
+			"by an inlined copy of the runner again, when qa-pack in leartech-testing is "+
+			"the one execution for preview and staging", taskPath)
 		return 1
 	}
 
-	const openMarker = "<<'LEARTECH_RUNNER'\n"
-	const closeMarker = "LEARTECH_RUNNER"
-	// The literal block's indentation, which is the workflow's own: ten spaces, matching
-	// `script: |` under a step in a PipelineRun.
-	const indent = "            "
-
-	body := string(task)
-	i := strings.Index(body, openMarker)
-	if i < 0 {
-		note("no LEARTECH_RUNNER heredoc in %s. Either the step was removed — delete this "+
-			"check rather than let it pass on nothing — or the marker changed and this check "+
-			"is looking at the wrong thing", taskPath)
-		return 1
-	}
-	rest := body[i+len(openMarker):]
-	j := strings.Index(rest, closeMarker)
-	if j < 0 {
-		note("the LEARTECH_RUNNER heredoc is never closed in %s", taskPath)
-		return 1
-	}
-	block := rest[:j]
-
-	lines := strings.Split(block, "\n")
-	for n, line := range lines {
-		if line == "" || strings.HasPrefix(line, indent) {
-			continue
-		}
-		note("line %d of the inlined block lacks the block indentation, so the task stops "+
-			"being valid YAML there:\n       %q", n+1, line)
-		return 1
-	}
-	if !strings.HasSuffix(block, "\n"+indent) {
-		note("the closing LEARTECH_RUNNER marker is not indented into the block, which ends " +
-			"the YAML scalar early")
+	step, ok := stepNamed(body, "end2end-run")
+	if !ok {
+		note("no step named end2end-run in %s: this check would pass on nothing", taskPath)
 		return 1
 	}
 
-	// Strip the block indentation back off, line by line, keeping the line endings so the
-	// comparison is byte-for-byte against run.sh.
-	var inlined strings.Builder
-	for _, line := range strings.SplitAfter(block, "\n") {
-		inlined.WriteString(strings.TrimPrefix(line, indent))
-	}
-
-	if got, wantStr := inlined.String(), string(want); got != wantStr {
-		g, w := strings.Split(got, "\n"), strings.Split(wantStr, "\n")
-		for k := 0; k < len(g) || k < len(w); k++ {
-			a, b := "<missing>", "<missing>"
-			if k < len(g) {
-				a = g[k]
-			}
-			if k < len(w) {
-				b = w[k]
-			}
-			if a != b {
-				note("the inlined copy differs from end2end-runner/run.sh at line %d\n"+
-					"       inlined: %q\n       run.sh:  %q\n"+
-					"       Regenerate it from run.sh; do not edit the YAML by hand.", k+1, a, b)
-				break
-			}
-		}
+	if !strings.Contains(step, "qa-pack run --pack end2end --url") {
+		note("the end2end-run step does not run `qa-pack run --pack end2end --url <url>`.\n" +
+			"       The pack is executed by qa-pack in leartech-testing; the URL is passed in\n" +
+			"       because only the thing that created the preview knows it.")
 		return 1
 	}
 
-	fmt.Println("  ok   the inlined runner matches run.sh, and the block is well-formed YAML")
+	if !strings.Contains(step, "/leartech-testing:") {
+		note("the end2end-run step does not run in the leartech-testing image — the image that\n" +
+			"       carries qa-pack, e2erun and Playwright.")
+		return 1
+	}
+
+	fmt.Println("  ok   end2end-run runs qa-pack in leartech-testing, and there is no inlined runner")
 	return 0
+}
+
+// stepNamed returns the YAML text of one step of the task (from `- image:` down to the
+// next step's `- image:`), or ok=false when no step carries that name.
+func stepNamed(task, name string) (string, bool) {
+	marker := "name: " + name + "\n"
+	i := strings.Index(task, marker)
+	if i < 0 {
+		return "", false
+	}
+	// back to the beginning of the step (the "- image:" line above the name)
+	start := strings.LastIndex(task[:i], "- image:")
+	if start < 0 {
+		start = i
+	}
+	// forward to the next step
+	rest := task[i:]
+	next := strings.Index(rest, "\n        - image:")
+	if next < 0 {
+		return task[start:], true
+	}
+	return task[start : i+next], true
 }

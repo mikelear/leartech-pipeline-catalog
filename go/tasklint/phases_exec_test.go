@@ -89,6 +89,24 @@ exit 0
 // sppreview answers the two questions the env phase asks it. These tests are about the
 // PHASES, not about the deploy, so the answer is the estate's naming for the harness's
 // fixture (owner acme, repo thing, PR 7).
+// stubQAPack is leartech-testing's qa-pack, as much of it as the end2end phases use: it
+// REQUIRES --url (the image never derives a target), and it hands the pack directory to
+// e2erun, which is what writes results.json and decides the exit code.
+const stubQAPack = `#!/bin/bash
+PACK=""; URL=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --pack) PACK="$2"; shift 2 ;;
+    --url)  URL="$2"; shift 2 ;;
+    *) shift ;;
+  esac
+done
+[ -n "$URL" ] || { echo "qa-pack: --url is required" >&2; exit 2; }
+[ -n "$PACK" ] || { echo "qa-pack: --pack is required" >&2; exit 2; }
+cd "$PACK" || exit 2
+exec e2erun "$PWD"
+`
+
 const stubSPPreview = `#!/bin/sh
 case "$1" in
   namespace) echo jx-acme-thing-pr-7 ;;
@@ -162,6 +180,10 @@ func newPhaseHarness(t *testing.T) *phaseHarness {
 		filepath.Join(h.bin, "kubectl"))
 
 	h.stub("apt-get", "#!/bin/sh\nexit 0\n")
+	// qa-pack is what the run phase invokes (leartech-testing): the stub is the part of it
+	// this harness needs — parse --pack/--url, require the URL, and exec e2erun on the pack
+	// directory. A run phase that stopped passing --url fails here, as it would in the pod.
+	h.stub("qa-pack", stubQAPack)
 	h.stub("kubectl", permissiveKubectl)
 	h.stub("curl", permissiveCurl)
 	h.stub("sppreview", stubSPPreview)

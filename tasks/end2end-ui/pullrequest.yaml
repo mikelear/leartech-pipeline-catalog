@@ -185,7 +185,7 @@ spec:
         # be node:22 with 2-5 min of inline tool install per pipeline run;
         # this image drops that to ~10s of consumer-side npm ci.
         # See ~/leartech/hub/shared-rules/build-speed.md.
-        - image: ghcr.io/mikelear/playwright-runner:0.54.59
+        - image: us-central1-docker.pkg.dev/product-first/oci/leartech-testing:0.56.16
           name: end2end-ui
           resources:
             requests:
@@ -420,10 +420,10 @@ spec:
             echo "==> running Playwright specs from end2end-ui/"
             RESULTS_JSON="end2end-ui/results.json"
 
-            npx playwright test \
-              --config end2end-ui/playwright.config.ts \
-              --reporter=list \
-              --output end2end-ui/test-results \
+            # THE PACK IS RUN BY qa-pack (leartech-testing) — the same entrypoint the
+            # observer's staging Job calls, so preview and staging execute one thing.
+            # --url is the preview's URL: only this task knows it, it was created here.
+            qa-pack run --pack end2end-ui --url "${PREVIEW_URL}" --ui \
               2>&1 | tee end2end-ui/playwright.log || true
 
             # Parse playwright summary line: "3 passed (3.3s)" / "1 failed"

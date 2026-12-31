@@ -6,9 +6,10 @@ import (
 	"testing"
 )
 
-// The task fixture: a `script: |` block whose heredoc carries the runner, indented into the
-// YAML scalar.
-const inlinedTaskTpl = `apiVersion: tekton.dev/v1beta1
+// A task whose end2end-run step runs the pack through qa-pack, in the image that carries
+// it. This is the shape the real task has: the URL is an ARGUMENT, because a PR preview's
+// URL is known only to the thing that created the preview.
+const qaPackTask = `apiVersion: tekton.dev/v1beta1
 kind: PipelineRun
 spec:
   pipelineSpec:
@@ -16,104 +17,101 @@ spec:
     - name: t
       taskSpec:
         steps:
-        - name: end2end-run
+        - image: us-central1-docker.pkg.dev/product-first/oci/leartech-testing:0.56.16
+          name: end2end-run
           script: |
             #!/bin/bash
-            cat > /workspace/run.sh <<'LEARTECH_RUNNER'
-%s
-            LEARTECH_RUNNER
+            set -eo pipefail
+            qa-pack run --pack end2end --url "${PREVIEW_URL}" || SCRIPT_EXIT=$?
+        - image: ghcr.io/mikelear/leartech-checkers:0.66.78
+          name: end2end-report
+          script: |
+            #!/bin/bash
+            echo report
 `
 
-func writeInlinedFixture(t *testing.T, indentedBody string) string {
+func writeTaskFixture(t *testing.T, task string) string {
 	t.Helper()
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "tasks/end2end"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.MkdirAll(filepath.Join(root, "end2end-runner"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	task := fmtInlined(indentedBody)
 	if err := os.WriteFile(filepath.Join(root, "tasks/end2end/pullrequest.yaml"), []byte(task), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	return root
 }
 
-// fmtInlined wraps an ALREADY-INDENTED body in the task.
-func fmtInlined(indentedBody string) string {
-	return replaceOnce(inlinedTaskTpl, "%s", indentedBody)
-}
-
-func replaceOnce(tpl, marker, body string) string {
-	out := ""
-	for i := 0; i < len(tpl); i++ {
-		if i+len(marker) <= len(tpl) && tpl[i:i+len(marker)] == marker {
-			out += body + tpl[i+len(marker):]
-			return out
-		}
-		out += string(tpl[i])
-	}
-	return out
-}
-
-// Drift between the inlined runner and run.sh is the defect this check exists for: the
-// pipeline executes a copy, so a fix to run.sh alone never runs.
+// The end2end task runs the pack through qa-pack in leartech-testing, and carries no
+// inlined copy of the runner: one execution for preview and staging.
 //
-// proven-by: TestInlinedRunnerMatchesRunSH
-func TestInlinedRunnerMatchesRunSH(t *testing.T) {
-	body := "            #!/bin/bash\n            echo hello"
-	root := writeInlinedFixture(t, body)
-	if err := os.WriteFile(filepath.Join(root, "end2end-runner/run.sh"), []byte("#!/bin/bash\necho hello\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if code := runInlined(root); code != 0 {
-		t.Fatal("a matching inlined runner was rejected")
-	}
-
-	// Change run.sh only: the copy in the task is now stale.
-	if err := os.WriteFile(filepath.Join(root, "end2end-runner/run.sh"), []byte("#!/bin/bash\necho goodbye\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if code := runInlined(root); code == 0 {
-		t.Fatal("a stale inlined runner passed; the pipeline would run the old copy")
+// proven-by: TestTaskRunsThePackThroughQAPack
+func TestTaskRunsThePackThroughQAPack(t *testing.T) {
+	if code := runInlined(writeTaskFixture(t, qaPackTask)); code != 0 {
+		t.Fatal("a task that runs qa-pack in leartech-testing was rejected")
 	}
 }
 
-// A heredoc whose lines are not indented into the YAML scalar ends the block early and
-// leaves the task unparseable — while a content-only comparison reports it identical.
+// An inlined LEARTECH_RUNNER heredoc coming back is a FAILURE — that is the second
+// execution this change removed, and the drift it caused.
 //
-// proven-by: TestInlinedRejectsAnUnindentedBlock
-func TestInlinedRejectsAnUnindentedBlock(t *testing.T) {
-	body := "            #!/bin/bash\n#!/bin/bash is not indented here"
-	root := writeInlinedFixture(t, body)
-	if err := os.WriteFile(filepath.Join(root, "end2end-runner/run.sh"), []byte("#!/bin/bash\n#!/bin/bash is not indented here\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if code := runInlined(root); code == 0 {
-		t.Fatal("an unindented heredoc line passed; the YAML scalar ends there")
+// proven-by: TestInlinedRunnerComingBackIsRejected
+func TestInlinedRunnerComingBackIsRejected(t *testing.T) {
+	task := qaPackTask + "            cat > /workspace/run.sh <<'LEARTECH_RUNNER'\n            echo\n            LEARTECH_RUNNER\n"
+	if code := runInlined(writeTaskFixture(t, task)); code == 0 {
+		t.Fatal("an inlined runner passed; the pack would be executed twice again")
 	}
 }
 
-// No heredoc at all is a failure, not a pass: a check that finds nothing to compare and
+// A step that runs the pack WITHOUT the URL as an argument is refused: the image may not
+// derive a target, and a preview URL is the preview creator's fact.
+//
+// proven-by: TestQAPackWithoutTheURLIsRejected
+func TestQAPackWithoutTheURLIsRejected(t *testing.T) {
+	task := replaceText(qaPackTask, `qa-pack run --pack end2end --url "${PREVIEW_URL}"`, `qa-pack run --pack end2end`)
+	if code := runInlined(writeTaskFixture(t, task)); code == 0 {
+		t.Fatal("qa-pack without --url passed; nothing would tell the pack what to test")
+	}
+}
+
+// The run step must be in the image that CARRIES qa-pack. A step in some other image
+// fails at run time in every consumer's PR — with `qa-pack: not found`, ten minutes in.
+//
+// proven-by: TestQAPackStepMustUseTheTestingImage
+func TestQAPackStepMustUseTheTestingImage(t *testing.T) {
+	task := replaceText(qaPackTask, "/leartech-testing:0.56.16", "/leartech-checkers:0.66.78")
+	if code := runInlined(writeTaskFixture(t, task)); code == 0 {
+		t.Fatal("a qa-pack step in an image without qa-pack passed")
+	}
+}
+
+// No end2end-run step at all is a failure, not a pass: a check that finds nothing and
 // reports ok is the "0 checked, ok" defect.
 //
-// proven-by: TestInlinedRejectsAMissingHeredoc
-func TestInlinedRejectsAMissingHeredoc(t *testing.T) {
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "tasks/end2end"), 0o755); err != nil {
-		t.Fatal(err)
+// proven-by: TestNoEnd2EndRunStepIsRejected
+func TestNoEnd2EndRunStepIsRejected(t *testing.T) {
+	if code := runInlined(writeTaskFixture(t, "spec: {}\n")); code == 0 {
+		t.Fatal("a task with no end2end-run step passed")
 	}
-	if err := os.MkdirAll(filepath.Join(root, "end2end-runner"), 0o755); err != nil {
-		t.Fatal(err)
+}
+
+func replaceText(s, old, new string) string {
+	out := ""
+	for {
+		i := indexOf(s, old)
+		if i < 0 {
+			return out + s
+		}
+		out += s[:i] + new
+		s = s[i+len(old):]
 	}
-	if err := os.WriteFile(filepath.Join(root, "tasks/end2end/pullrequest.yaml"), []byte("spec: {}\n"), 0o600); err != nil {
-		t.Fatal(err)
+}
+
+func indexOf(s, sub string) int {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return i
+		}
 	}
-	if err := os.WriteFile(filepath.Join(root, "end2end-runner/run.sh"), []byte("#!/bin/bash\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if code := runInlined(root); code == 0 {
-		t.Fatal("a task with no inlined runner passed")
-	}
+	return -1
 }
