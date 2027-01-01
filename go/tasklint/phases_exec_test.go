@@ -374,6 +374,31 @@ func TestPhaseChain_PassingSuite(t *testing.T) {
 	h.assertContains(phaseReport, out, "outcome=success")
 }
 
+// A run.sh WITHOUT THE EXECUTE BIT still counts as a suite. The pack is run with bash, so +x is
+// not needed — and a repository scaffolded through a forge API has every file at mode 100644
+// (measured on customer17's demo-board, 2027-01-01: the contract phase failed the whole end2end
+// task with `no executable end2end/run.sh and no end2end/NONE declaration` while run.sh was right
+// there).
+//
+// proven-by: TestPhaseChain_SuiteWithoutTheExecutableBit
+func TestPhaseChain_SuiteWithoutTheExecutableBit(t *testing.T) {
+	h := newPhaseHarness(t)
+	h.fresh()
+	p := filepath.Join(h.src, "end2end", "run.sh")
+	h.write(p, "#!/bin/bash\necho ran\n")
+	if err := os.Chmod(p, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.fakeE2ERun(passJSON, 0)
+
+	h.run(phaseEnv)
+	out, code := h.run(phaseContract)
+	h.assertCode(phaseContract, out, code, 0)
+	if !h.fileContains(filepath.Join(h.ws, ".end2end", "env.contract"), `HAS_SCRIPT="1"`) {
+		t.Error("a non-executable run.sh was reported as no suite")
+	}
+}
+
 // A failing suite: the RUN step does not decide the verdict, the REPORT step does. That split
 // is the reason a suite's own exit code cannot fail the check by itself — run.sh exits 0 when
 // it completed cleanly even if a script inside it failed, and results.json carries the verdict.

@@ -2,7 +2,7 @@
 #
 # ── CONTRACT FOR CONSUMERS ────────────────────────────────────────────
 #
-# Missing: if the consumer repo has no executable end2end/run.sh, this
+# Missing: if the consumer repo has no end2end/run.sh, this
 # task posts a friendly "not configured" sticky comment and passes.
 # Adoption is opt-in per repo.
 #
@@ -944,8 +944,13 @@ spec:
             echo "    APP_NAME=$APP_NAME  PULL_NUMBER=$PULL_NUMBER  CLUSTER_ID=${CLUSTER_ID:-}"
 
             # ── consumer-script resolution ─────────────────────────────
+            # EXISTENCE, NOT THE EXECUTE BIT. The pack is run by qa-pack/e2erun with `bash`,
+            # so run.sh does not need +x — and a repository scaffolded through a forge API has
+            # every file at mode 100644 (measured on customer17's demo-board, 2027-01-01:
+            # `no executable end2end/run.sh and no end2end/NONE declaration` while run.sh was
+            # right there, which failed the whole end2end task for a file mode).
             HAS_SCRIPT=0
-            [ -x end2end/run.sh ] && HAS_SCRIPT=1
+            [ -f end2end/run.sh ] && HAS_SCRIPT=1
 
             # A repo with no end2end says so in end2end/NONE, which holds the reason.
             # proven-by: end2end-runner/phases_test.sh
@@ -1006,10 +1011,10 @@ spec:
             fi
 
             if [ "$HAS_SCRIPT" = "0" ]; then
-              echo "==> no executable end2end/run.sh and no end2end/NONE declaration"
+              echo "==> no end2end/run.sh and no end2end/NONE declaration"
               printf '%s\n' \
-                "This repo has neither an executable \`end2end/run.sh\` nor an \`end2end/NONE\` declaration, so nothing ran against the preview deploy and nothing says that was intended." \
-                "Pick one: add \`end2end/run.sh\` (\`chmod +x\`) and it runs against the live preview with \`PREVIEW_URL\` and \`PREVIEW_NAMESPACE\` in the environment; or add \`end2end/NONE\` with one line saying why this service has no end2end suite." \
+                "This repo has neither an \`end2end/run.sh\` nor an \`end2end/NONE\` declaration, so nothing ran against the preview deploy and nothing says that was intended." \
+                "Pick one: add \`end2end/run.sh\` and it runs against the live preview with \`PREVIEW_URL\` and \`PREVIEW_NAMESPACE\` in the environment; or add \`end2end/NONE\` with one line saying why this service has no end2end suite." \
                 "This used to report \`PASS: no end2end configured\`, which made \"no tests\" and \"all tests passed\" the same green tick." \
                 > /tmp/e2end-why
               post_report "undeclared: no end2end/run.sh and no end2end/NONE" /tmp/e2end-why failure
