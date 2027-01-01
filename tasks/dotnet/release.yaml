@@ -31,7 +31,7 @@ spec:
         - image: uses:jenkins-x/jx3-pipeline-catalog/tasks/git-clone/git-clone.yaml@versionStream
           name: ""
           resources: {}
-        - image: uses:mikelear/leartech-pipeline-catalog/tasks/release/next-version.yaml@main
+        - image: uses:Ship-Proven/leartech-pipeline-catalog/tasks/release/next-version.yaml@main
           name: ""
           resources: {}
         - image: ghcr.io/mikelear/leartech-checkers:0.67.58
@@ -188,16 +188,16 @@ spec:
               --context=/workspace/source \
               --dockerfile="${DOCKERFILE_PATH:-Dockerfile}" \
               --destination="$PUSH_CONTAINER_REGISTRY/$DOCKER_REGISTRY_ORG/$APP_NAME:$VERSION"
-        - image: uses:mikelear/leartech-pipeline-catalog/tasks/release/promote-cluster-suffixed.yaml@main
+        - image: uses:Ship-Proven/leartech-pipeline-catalog/tasks/release/promote-cluster-suffixed.yaml@main
           name: ""
           resources: {}
-        - image: uses:mikelear/leartech-pipeline-catalog/tasks/release/helm-release.yaml@main
+        - image: uses:Ship-Proven/leartech-pipeline-catalog/tasks/release/helm-release.yaml@main
           name: ""
           resources: {}
-        - image: uses:mikelear/leartech-pipeline-catalog/tasks/release/cosign-sign.yaml@main
+        - image: uses:Ship-Proven/leartech-pipeline-catalog/tasks/release/cosign-sign.yaml@main
           name: ""
           resources: {}
-        - image: uses:mikelear/leartech-pipeline-catalog/tasks/release/jx-promote.yaml@main
+        - image: uses:Ship-Proven/leartech-pipeline-catalog/tasks/release/jx-promote.yaml@main
           name: ""
           resources: {}
   podTemplate:
