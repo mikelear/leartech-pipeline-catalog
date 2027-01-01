@@ -50,7 +50,7 @@ spec:
         - image: uses:Ship-Proven/leartech-pipeline-catalog/tasks/release/next-version.yaml@main
           name: ""
           resources: {}
-        - image: ghcr.io/mikelear/leartech-checkers:0.67.58
+        - image: ghcr.io/mikelear/leartech-checkers:0.67.64
           name: sp-variables
           resources: {}
           env:
