@@ -26,7 +26,7 @@ spec:
         - image: uses:jenkins-x/jx3-pipeline-catalog/tasks/git-clone/git-clone.yaml@versionStream
           name: ''
           resources: {}
-        - image: uses:mikelear/leartech-pipeline-catalog/tasks/release/next-version.yaml@main
+        - image: uses:Ship-Proven/leartech-pipeline-catalog/tasks/release/next-version.yaml@main
           name: ''
           resources: {}
         - image: ghcr.io/mikelear/leartech-checkers:0.67.58
@@ -124,7 +124,7 @@ spec:
               cpu: '1'
               memory: 2Gi
           script: "#!/busybox/sh\nsource .jx/variables.sh\ncp /tekton/creds/.docker/config.json /kaniko/.docker/config.json\n/kaniko/executor $KANIKO_FLAGS \\\n  --cache=true \\\n  --cache-repo=\"$PUSH_CONTAINER_REGISTRY/$DOCKER_REGISTRY_ORG/kaniko-cache\" \\\n  --cache-ttl=168h \\\n  --context=/workspace/source \\\n  --dockerfile=\"${DOCKERFILE_PATH:-Dockerfile}\" \\\n  --build-arg VERSION=\"$VERSION\" \\\n  --destination=\"$PUSH_CONTAINER_REGISTRY/$DOCKER_REGISTRY_ORG/$APP_NAME:$VERSION\"\n"
-        - image: uses:mikelear/leartech-pipeline-catalog/tasks/release/promote-cluster-suffixed.yaml@main
+        - image: uses:Ship-Proven/leartech-pipeline-catalog/tasks/release/promote-cluster-suffixed.yaml@main
           name: ''
           resources: {}
   podTemplate:

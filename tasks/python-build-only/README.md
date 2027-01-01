@@ -126,7 +126,7 @@ spec:
       taskSpec:
         metadata: {}
         stepTemplate:
-          image: uses:mikelear/leartech-pipeline-catalog/tasks/python-build-only/pullrequest.yaml@main
+          image: uses:Ship-Proven/leartech-pipeline-catalog/tasks/python-build-only/pullrequest.yaml@main
           name: ""
           resources: {}
           workingDir: /workspace/source

@@ -39,7 +39,7 @@ spec:
       resources: {}
       taskSpec:
         stepTemplate:
-          image: uses:mikelear/leartech-pipeline-catalog/tasks/ai-review/pullrequest.yaml@main
+          image: uses:Ship-Proven/leartech-pipeline-catalog/tasks/ai-review/pullrequest.yaml@main
           name: ""
           resources: {}
           workingDir: /workspace/source
@@ -64,7 +64,7 @@ spec:
       resources: {}
       taskSpec:
         stepTemplate:
-          image: uses:mikelear/leartech-pipeline-catalog/tasks/ai-review/feedback.yaml@main
+          image: uses:Ship-Proven/leartech-pipeline-catalog/tasks/ai-review/feedback.yaml@main
           name: ""
           resources: {}
           workingDir: /workspace/source
