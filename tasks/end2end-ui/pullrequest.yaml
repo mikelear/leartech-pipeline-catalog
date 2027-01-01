@@ -185,7 +185,7 @@ spec:
         # be node:22 with 2-5 min of inline tool install per pipeline run;
         # this image drops that to ~10s of consumer-side npm ci.
         # See ~/leartech/hub/shared-rules/build-speed.md.
-        - image: us-central1-docker.pkg.dev/product-first/oci/leartech-testing:0.56.16
+        - image: us-central1-docker.pkg.dev/product-first/oci/leartech-testing:0.56.17
           name: end2end-ui
           resources:
             requests:

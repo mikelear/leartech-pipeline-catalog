@@ -1497,7 +1497,7 @@ spec:
             export PREVIEW_SERVICE_URL="$PREVIEW_SERVICE_URL"
             EOF
 
-        - image: us-central1-docker.pkg.dev/product-first/oci/leartech-testing:0.56.16
+        - image: us-central1-docker.pkg.dev/product-first/oci/leartech-testing:0.56.17
           name: end2end-run
           resources: {}
           env:
